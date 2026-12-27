@@ -180,6 +180,7 @@ namespace vr::gameplay::weapons::chambering_guide
 		if (!alive || !enabled() || !value.owner.id() || !value.object || !value.matrices ||
 		    value.count > value.parts.size())
 			return;
+		eye_composition::request_scene_depth(300);
 		const std::lock_guard lock(mutex);
 		auto* slot = &latest[0];
 		for (auto& s : latest)

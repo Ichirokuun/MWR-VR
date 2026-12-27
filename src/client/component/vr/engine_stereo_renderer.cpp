@@ -31,6 +31,8 @@
 #include "native_stereo_source.hpp"
 #include "native_fullscreen_blur.hpp"
 #include "native_post_aa.hpp"
+#include "desktop_mirror.hpp"
+#include "engine_stereo_parallel_passes.hpp"
 
 #include <utils/hook.hpp>
 #include <utils/hook_validation.hpp>
@@ -91,6 +93,26 @@ namespace vr::engine_stereo_renderer
 		constexpr std::uintptr_t backend_view_bind_function = 0x1405B1770;
 		constexpr std::uintptr_t backend_record_classifier_call_site = 0x1405B9F86;
 		constexpr std::uintptr_t backend_record_classifier_function = 0x1405C1A20;
+		constexpr std::uintptr_t desktop_post_aa_call_site = 0x1405B9FAD;
+		constexpr std::uintptr_t desktop_post_aa_function = 0x1405B8DB0;
+		constexpr std::array<std::uint8_t, 5> desktop_post_aa_bytes{
+			0xE8, 0xFE, 0xED, 0xFF, 0xFF};
+		constexpr std::uintptr_t scene_zprepass_call_site = 0x1405B9A4C;
+		constexpr std::uintptr_t scene_zprepass_function = 0x1405B82B0;
+		constexpr std::array<std::uint8_t, 5> scene_zprepass_bytes{
+			0xE8, 0x5F, 0xE8, 0xFF, 0xFF};
+		constexpr std::uintptr_t scene_opaque_call_site = 0x1405B9A57;
+		constexpr std::uintptr_t scene_opaque_function = 0x1405B8000;
+		constexpr std::array<std::uint8_t, 5> scene_opaque_bytes{
+			0xE8, 0xA4, 0xE5, 0xFF, 0xFF};
+		constexpr std::uintptr_t sun_flare_query_call_site = 0x1405B9B64;
+		constexpr std::uintptr_t sun_flare_query_function = 0x1405BA420;
+		constexpr std::array<std::uint8_t, 5> sun_flare_query_bytes{
+			0xE8, 0xB7, 0x08, 0x00, 0x00};
+		constexpr std::uintptr_t scene_compute_call_site = 0x1405B99C9;
+		constexpr std::uintptr_t scene_compute_function = 0x14007CDE0;
+		constexpr std::array<std::uint8_t, 5> scene_compute_bytes{
+			0xE8, 0x12, 0x34, 0xAC, 0xFF};
 		// The historical "classifier" is actually H2's final PostFX owner.
 		constexpr std::uintptr_t postfx_destination_call_site = 0x1405C166F;
 		constexpr std::uintptr_t postfx_destination_function = 0x1405C1C80;
@@ -149,6 +171,10 @@ namespace vr::engine_stereo_renderer
 		using backend_view_bind_fn = bool(*)(void* record);
 		using backend_record_classifier_fn = void(*)(void* record, void* frontend,
 			bool dimensions_match);
+		using desktop_post_aa_fn = std::uint32_t(*)(void* record);
+		using scene_pass_fn = void(*)(void* record, void* frontend);
+		using sun_flare_query_fn = void(*)(void* record);
+		using scene_compute_fn = void(*)();
 		using backend_view_copy_fn = void(*)(void* backend_state);
 		using backend_view_setup_fn = void(*)(void* backend_state,
 			const void* parameters, const void* primary_view, const void* rebase_view);
@@ -1758,9 +1784,36 @@ namespace vr::engine_stereo_renderer
 		}
 
 		thread_local void* native_display_record{};
+		thread_local void* desktop_display_skip_record{};
 		thread_local bool native_geometry_view_setup{};
 		thread_local std::uint32_t native_display_routes{};
 		thread_local native_display_contract::route native_display_route{};
+
+		bool should_skip_desktop_display(const void* const record) noexcept
+		{
+			if (!record || record != desktop_display_skip_record || native_display_record != nullptr)
+				return false;
+			if (!engine_stereo_execution::bootstrap_complete() || !engine_stereo_bridge::is_active())
+				return false;
+			if (!game::CL_IsCgameInitialized() || *game::keyCatchers)
+				return false;
+			const auto* paused = game::Dvar_FindVar("cl_paused");
+			if (paused && paused->current.integer)
+				return false;
+			return desktop_mirror::get_report().phase == desktop_mirror::state::drawing;
+		}
+
+		std::uint32_t desktop_post_aa_stub(void* const record)
+		{
+			if (should_skip_desktop_display(record))
+			{
+				// Returning target 1 (desktop backbuffer) skips the redundant
+				// 3rd full-res PostAA pass AND causes MWR's caller (0x1405B9FFE)
+				// to bypass the redundant desktop blit (0x1405C1DE0).
+				return 1;
+			}
+			return reinterpret_cast<desktop_post_aa_fn>(desktop_post_aa_function)(record);
+		}
 
 		std::uint32_t postfx_destination_stub(void* const record)
 		{
@@ -1798,6 +1851,12 @@ namespace vr::engine_stereo_renderer
 		void backend_record_classifier_probe_stub(void* const record,
 			void* const frontend, const bool dimensions_match)
 		{
+			if (should_skip_desktop_display(record))
+			{
+				// Production VR stereo pair already ran per-eye PostFX+PostAA and
+				// desktop_mirror::draw_present() will overwrite the desktop backbuffer.
+				return;
+			}
 			engine_stereo_execution::classifier_scope execution_scope{};
 			const auto record_address = reinterpret_cast<std::uintptr_t>(record);
 			const auto claimed_record = active_stereo_binding &&
@@ -1844,13 +1903,80 @@ namespace vr::engine_stereo_renderer
 				backend_state, parameters, primary_view, rebase_view);
 		}
 
+		void scene_zprepass_stub(void* const record, void* const frontend)
+		{
+			if (native_display_record == nullptr &&
+				engine_stereo_execution::bootstrap_complete() &&
+				active_owner_pass && active_owner_pass.production &&
+				!active_owner_pass.failed && active_owner_pass.current_view < 2)
+			{
+				const auto graphics = d3d11::get_device_snapshot();
+				if (engine_stereo_parallel_passes::begin_eye_batch(record, frontend,
+					graphics, active_owner_pass.records.pair_id,
+					active_owner_pass.current_view))
+				{
+					return;
+				}
+			}
+			reinterpret_cast<scene_pass_fn>(scene_zprepass_function)(record, frontend);
+		}
+
+		void scene_opaque_stub(void* const record, void* const frontend)
+		{
+			if (engine_stereo_parallel_passes::finish_opaque_batch(record))
+			{
+				return;
+			}
+			reinterpret_cast<scene_pass_fn>(scene_opaque_function)(record, frontend);
+		}
+
+		void sun_flare_query_stub(void* const record)
+		{
+			// 0x1405BA420 polls a 4-frame occlusion query ring indexed by frame_num % 4.
+			// Eye 0 already ran it and re-issued query[frame % 4] for this frame; running
+			// it again on Eye 1 with the same frame_num forces GetData()==S_FALSE and a
+			// blocking Sleep() GPU-pipeline flush every single frame.
+			if (native_display_record == nullptr &&
+				engine_stereo_execution::bootstrap_complete() &&
+				active_owner_pass && active_owner_pass.production &&
+				!active_owner_pass.failed && active_owner_pass.current_view == 1)
+			{
+				return;
+			}
+			reinterpret_cast<sun_flare_query_fn>(sun_flare_query_function)(record);
+		}
+
+		void scene_compute_stub()
+		{
+			// 0x14007CDE0 dispatches the frontend's view-independent compute stream
+			// (frontend + 0x540C90, ~259 CS dispatches). Eye 0 already ran it for this
+			// frontend frame; skip the identical re-dispatch on Eye 1 / auxiliary views.
+			if (native_display_record == nullptr &&
+				engine_stereo_execution::bootstrap_complete() &&
+				active_owner_pass && active_owner_pass.production &&
+				!active_owner_pass.failed &&
+				active_owner_pass.current_view != 0 &&
+				(active_owner_pass.completed_eye_mask & 1u) != 0)
+			{
+				void* frontend{};
+				std::memcpy(&frontend,
+					reinterpret_cast<const void*>(backend_frontend_data_pointer),
+					sizeof(frontend));
+				if (frontend != nullptr &&
+					*(static_cast<const std::uint8_t*>(frontend) + 0x540C80) == 0)
+				{
+					return;
+				}
+			}
+			reinterpret_cast<scene_compute_fn>(scene_compute_function)();
+		}
+
 		void backend_view_copy_probe_stub(void* const backend_state)
 		{
-			if (native_display_record)
+			if (native_display_record || engine_stereo_parallel_passes::active_worker_record != nullptr)
 			{
-				// A fullscreen PostFX view is not another scene/model dispatch.
-				// In particular it must not extend the matched dynamic-index sequence
-				// after end_eye has restored the natural arena cursor.
+				// A fullscreen PostFX view or parallel deferred draw-list worker is
+				// not a sequential immediate-context dynamic-mesh boundary.
 				reinterpret_cast<backend_view_copy_fn>(backend_view_copy_function)(backend_state);
 				return;
 			}
@@ -1916,6 +2042,19 @@ namespace vr::engine_stereo_renderer
 		{
 			backend_depth_hack_projection_hook.invoke<void>(backend_state);
 			if (native_display_record) return;
+			if (auto* const worker_record = engine_stereo_parallel_passes::active_worker_record)
+			{
+				std::uintptr_t source{};
+				std::memcpy(&source, static_cast<const std::uint8_t*>(backend_state) +
+					engine_stereo_view::h2_backend_primary_source_pointer_offset, sizeof(source));
+				if (source == reinterpret_cast<std::uintptr_t>(worker_record))
+				{
+					engine_stereo_view::backend_depth_hack_projection_result result{};
+					(void)engine_stereo_view::restore_backend_depth_hack_projection(
+						backend_state, result);
+				}
+				return;
+			}
 			// The original function has now published both its projection-cache
 			// version and H2's dedicated depth-hack near clip. Production correction
 			// is authorized only by the exact active owner/eye/backend identity.
@@ -1925,7 +2064,7 @@ namespace vr::engine_stereo_renderer
 		void backend_target_select_probe_stub(void* const context,
 			const std::uint32_t target_id)
 		{
-			if (native_display_record)
+			if (native_display_record || engine_stereo_parallel_passes::active_worker_record != nullptr)
 			{
 				backend_target_select_hook.invoke<void>(context, target_id);
 				return;
@@ -1961,6 +2100,12 @@ namespace vr::engine_stereo_renderer
 		void backend_post_bind_probe_stub(void* const record,
 			const std::uint32_t target_id)
 		{
+			if (should_skip_desktop_display(record))
+			{
+				desktop_display_skip_record = nullptr;
+				return;
+			}
+			desktop_display_skip_record = nullptr;
 			const auto observation_enabled = engine_backend_probe::is_enabled() &&
 				!engine_stereo_execution::bootstrap_complete();
 			const auto record_address = reinterpret_cast<std::uintptr_t>(record);
@@ -2003,6 +2148,7 @@ namespace vr::engine_stereo_renderer
 
 		void backend_target_prepare_probe_stub(void* const record)
 		{
+			desktop_display_skip_record = nullptr;
 			const region_capture::phase_scope region_backend(region_capture::phase::backend, record);
 			thread_local bool observation_active{};
 			if (!engine_backend_probe::is_enabled() || observation_active)
@@ -2125,6 +2271,7 @@ namespace vr::engine_stereo_renderer
 					active_owner_pass.current_view < auxiliary_scene::view_count;
 				const auto owner_exit = gsl::finally([previous_upload_scope]() noexcept
 				{
+					engine_stereo_parallel_passes::abort_if_active();
 					dynamic_upload_owner_scope = previous_upload_scope;
 					engine_stereo_execution::clear_scene_owner_context();
 				});
@@ -2286,11 +2433,16 @@ namespace vr::engine_stereo_renderer
 								}
 							}
 						}
+						const bool production_pair = active_owner_pass.production;
 						engine_stereo_owner_pass::end(active_owner_pass);
+						const bool published = production_pair &&
+							native_render_session::active().pair_published(timing_pair_id);
+						if (published)
+						{
+							desktop_display_skip_record = record;
+						}
 						if (gpu_timing_pair)
 						{
-							const auto published = native_render_session::active().pair_published(
-								timing_pair_id);
 							engine_stereo_gpu_timing::finish_pair(timing_pair_id,
 								timing_context, timing_generation, published);
 						}
@@ -2522,7 +2674,7 @@ namespace vr::engine_stereo_renderer
 
 		struct backend_observation_hook_state
 		{
-			std::array<std::uint32_t, 11> original_protections{};
+			std::array<std::uint32_t, 16> original_protections{};
 			void* query_result_thunk{};
 			void* query_result_relay{};
 			bool prepared{};
@@ -2627,6 +2779,16 @@ namespace vr::engine_stereo_renderer
 				backend_view_bind_bytes);
 			const auto record_classifier = write_code_bytes(
 				backend_record_classifier_call_site, backend_record_classifier_bytes);
+			const auto desktop_post_aa = write_code_bytes(
+				desktop_post_aa_call_site, desktop_post_aa_bytes);
+			const auto scene_zprepass = write_code_bytes(
+				scene_zprepass_call_site, scene_zprepass_bytes);
+			const auto scene_opaque = write_code_bytes(
+				scene_opaque_call_site, scene_opaque_bytes);
+			const auto sun_flare_query = write_code_bytes(
+				sun_flare_query_call_site, sun_flare_query_bytes);
+			const auto scene_compute = write_code_bytes(
+				scene_compute_call_site, scene_compute_bytes);
 			const auto view_copy = write_code_bytes(backend_view_copy_call_site,
 				backend_view_copy_bytes);
 			const auto geometry_view_setup = write_code_bytes(backend_geometry_view_setup_call_site,
@@ -2648,6 +2810,11 @@ namespace vr::engine_stereo_renderer
 				backend_record_call_site,
 				backend_view_bind_call_site,
 				backend_record_classifier_call_site,
+				desktop_post_aa_call_site,
+				scene_zprepass_call_site,
+				scene_opaque_call_site,
+				sun_flare_query_call_site,
+				scene_compute_call_site,
 				backend_view_copy_call_site,
 				backend_post_bind_call_site,
 				backend_dynamic_upload_call_site,
@@ -2667,6 +2834,11 @@ namespace vr::engine_stereo_renderer
 				backend_view_bind_call_site, backend_view_bind_bytes) && code_bytes_match(
 				backend_record_classifier_call_site,
 				backend_record_classifier_bytes) && code_bytes_match(
+				desktop_post_aa_call_site, desktop_post_aa_bytes) && code_bytes_match(
+				scene_zprepass_call_site, scene_zprepass_bytes) && code_bytes_match(
+				scene_opaque_call_site, scene_opaque_bytes) && code_bytes_match(
+				sun_flare_query_call_site, sun_flare_query_bytes) && code_bytes_match(
+				scene_compute_call_site, scene_compute_bytes) && code_bytes_match(
 				backend_view_copy_call_site, backend_view_copy_bytes) && code_bytes_match(
 				backend_command_dispatch_call_site, command_dispatch_bytes) &&
 				code_bytes_match(h2_query_publish_call_site, query_publish_bytes) &&
@@ -2676,7 +2848,7 @@ namespace vr::engine_stereo_renderer
 				code_bytes_match(backend_geometry_view_setup_call_site, backend_geometry_view_setup_bytes);
 			const auto complete = depth_hack_projection && target_select && target_prepare &&
 				post_bind && backend_record &&
-				view_bind && record_classifier &&
+				view_bind && record_classifier && desktop_post_aa && scene_zprepass && scene_opaque && sun_flare_query && scene_compute &&
 				view_copy && geometry_view_setup && dynamic_upload && postfx_destination && command &&
 				publisher && result && protections && bytes;
 			if (complete) backend_hooks.installed = false;
@@ -2752,6 +2924,36 @@ namespace vr::engine_stereo_renderer
 					backend_record_classifier_call_site,
 					backend_record_classifier_bytes,
 					reinterpret_cast<void*>(backend_record_classifier_probe_stub)) ||
+				!validate_observation_patch("desktop PostAA",
+					desktop_post_aa_call_site,
+					desktop_post_aa_bytes,
+					reinterpret_cast<void*>(desktop_post_aa_stub)) ||
+				!utils::hook_validation::validate_executable_target(
+					reinterpret_cast<const void*>(desktop_post_aa_function)) ||
+				!validate_observation_patch("scene z-prepass",
+					scene_zprepass_call_site,
+					scene_zprepass_bytes,
+					reinterpret_cast<void*>(scene_zprepass_stub)) ||
+				!utils::hook_validation::validate_executable_target(
+					reinterpret_cast<const void*>(scene_zprepass_function)) ||
+				!validate_observation_patch("scene opaque",
+					scene_opaque_call_site,
+					scene_opaque_bytes,
+					reinterpret_cast<void*>(scene_opaque_stub)) ||
+				!utils::hook_validation::validate_executable_target(
+					reinterpret_cast<const void*>(scene_opaque_function)) ||
+				!validate_observation_patch("sun flare query",
+					sun_flare_query_call_site,
+					sun_flare_query_bytes,
+					reinterpret_cast<void*>(sun_flare_query_stub)) ||
+				!utils::hook_validation::validate_executable_target(
+					reinterpret_cast<const void*>(sun_flare_query_function)) ||
+				!validate_observation_patch("scene compute",
+					scene_compute_call_site,
+					scene_compute_bytes,
+					reinterpret_cast<void*>(scene_compute_stub)) ||
+				!utils::hook_validation::validate_executable_target(
+					reinterpret_cast<const void*>(scene_compute_function)) ||
 				!validate_observation_patch("backend view copy",
 					backend_view_copy_call_site, backend_view_copy_bytes,
 					reinterpret_cast<void*>(backend_view_copy_probe_stub)) ||
@@ -2813,6 +3015,11 @@ namespace vr::engine_stereo_renderer
 				backend_record_call_site,
 				backend_view_bind_call_site,
 				backend_record_classifier_call_site,
+				desktop_post_aa_call_site,
+				scene_zprepass_call_site,
+				scene_opaque_call_site,
+				sun_flare_query_call_site,
+				scene_compute_call_site,
 				backend_view_copy_call_site,
 				backend_post_bind_call_site,
 				backend_dynamic_upload_call_site,
@@ -2861,6 +3068,11 @@ namespace vr::engine_stereo_renderer
 			std::array<std::uint8_t, 5> backend_record_patch{};
 			std::array<std::uint8_t, 5> backend_view_bind_patch{};
 			std::array<std::uint8_t, 5> backend_record_classifier_patch{};
+			std::array<std::uint8_t, 5> desktop_post_aa_patch{};
+			std::array<std::uint8_t, 5> scene_zprepass_patch{};
+			std::array<std::uint8_t, 5> scene_opaque_patch{};
+			std::array<std::uint8_t, 5> sun_flare_query_patch{};
+			std::array<std::uint8_t, 5> scene_compute_patch{};
 			std::array<std::uint8_t, 5> backend_view_copy_patch{};
 			std::array<std::uint8_t, 5> geometry_view_setup_patch{};
 			std::array<std::uint8_t, 5> command_dispatch_patch{};
@@ -2883,6 +3095,21 @@ namespace vr::engine_stereo_renderer
 				!build_relative_call(backend_record_classifier_call_site,
 					reinterpret_cast<void*>(backend_record_classifier_probe_stub),
 					backend_record_classifier_patch) ||
+				!build_relative_call(desktop_post_aa_call_site,
+					reinterpret_cast<void*>(desktop_post_aa_stub),
+					desktop_post_aa_patch) ||
+				!build_relative_call(scene_zprepass_call_site,
+					reinterpret_cast<void*>(scene_zprepass_stub),
+					scene_zprepass_patch) ||
+				!build_relative_call(scene_opaque_call_site,
+					reinterpret_cast<void*>(scene_opaque_stub),
+					scene_opaque_patch) ||
+				!build_relative_call(sun_flare_query_call_site,
+					reinterpret_cast<void*>(sun_flare_query_stub),
+					sun_flare_query_patch) ||
+				!build_relative_call(scene_compute_call_site,
+					reinterpret_cast<void*>(scene_compute_stub),
+					scene_compute_patch) ||
 				!build_relative_call(backend_view_copy_call_site,
 					reinterpret_cast<void*>(backend_view_copy_probe_stub),
 					backend_view_copy_patch) ||
@@ -2922,7 +3149,12 @@ namespace vr::engine_stereo_renderer
 				command_dispatch_patch) && write_code_bytes(backend_view_copy_call_site,
 				backend_view_copy_patch) && write_code_bytes(
 				backend_record_classifier_call_site,
-				backend_record_classifier_patch) && write_code_bytes(backend_record_call_site,
+				backend_record_classifier_patch) && write_code_bytes(
+				desktop_post_aa_call_site, desktop_post_aa_patch) && write_code_bytes(
+				scene_zprepass_call_site, scene_zprepass_patch) && write_code_bytes(
+				scene_opaque_call_site, scene_opaque_patch) && write_code_bytes(
+				sun_flare_query_call_site, sun_flare_query_patch) && write_code_bytes(
+				scene_compute_call_site, scene_compute_patch) && write_code_bytes(backend_record_call_site,
 				backend_record_patch) && write_code_bytes(backend_view_bind_call_site,
 				backend_view_bind_patch) && write_code_bytes(backend_post_bind_call_site,
 				post_bind_patch) && code_bytes_match(h2_query_result_observation_site,
@@ -2931,7 +3163,12 @@ namespace vr::engine_stereo_renderer
 				command_dispatch_patch) && code_bytes_match(backend_view_copy_call_site,
 				backend_view_copy_patch) && code_bytes_match(
 				backend_record_classifier_call_site,
-				backend_record_classifier_patch) && code_bytes_match(backend_record_call_site,
+				backend_record_classifier_patch) && code_bytes_match(
+				desktop_post_aa_call_site, desktop_post_aa_patch) && code_bytes_match(
+				scene_zprepass_call_site, scene_zprepass_patch) && code_bytes_match(
+				scene_opaque_call_site, scene_opaque_patch) && code_bytes_match(
+				sun_flare_query_call_site, sun_flare_query_patch) && code_bytes_match(
+				scene_compute_call_site, scene_compute_patch) && code_bytes_match(backend_record_call_site,
 				backend_record_patch) && code_bytes_match(backend_view_bind_call_site,
 				backend_view_bind_patch) && code_bytes_match(backend_post_bind_call_site,
 				post_bind_patch);

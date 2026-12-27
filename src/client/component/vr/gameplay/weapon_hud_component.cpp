@@ -133,7 +133,8 @@ namespace vr::gameplay::weapon_hud
 			// Use only the bone pose bound to this native scene submission.
 			weapon_render_pose::snapshot rendered;
 			const bool render_bound =
-			    weapon_render_pose::for_scene(event.views, rendered, input.owner.id()) &&
+			    (weapon_render_pose::available() ? weapon_render_pose::for_scene(event.views, rendered, input.owner.id())
+			                                     : weapon_render_pose::latest(rendered, input.owner.id())) &&
 			    presentation.accepts(rendered.muzzle.owner) &&
 			    rendered.muzzle.reference_generation == input.reference;
 			const auto& muzzle = rendered.muzzle;

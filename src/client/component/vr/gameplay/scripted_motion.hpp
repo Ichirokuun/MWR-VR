@@ -9,6 +9,10 @@ namespace vr::gameplay::scripted_motion
 {
 	int linked_parent(int entity=0) noexcept; // Immediate script parent, or -1.
 	bool active() noexcept;
+	// MWR PlayerLinkToAbsolute (ps + 0x2C bit 0x1, e.g. cargoship helicopter
+	// rescue, knockdowns): the engine reads full 3-axis camera orientation
+	// (yaw, pitch, roll) directly from the linked tag.
+	bool absolute_link(const void* player_state) noexcept;
 	// MWR cutscenes (coup car, story rigs): a script link that clamps the view
 	// yaw (ps viewAngleClampRange[1] < 179). The native clamp drops the HMD yaw
 	// fed through the command, which head-locked the view at the clamp edge.

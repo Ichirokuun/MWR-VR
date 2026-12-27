@@ -9,8 +9,11 @@ namespace vr::gameplay::weapons::ads_alignment
 	{
 		float near_depth,far_depth,lateral,below,above,facing;
 	};
-	inline constexpr corridor entry{.15f,1.5f,.09f,-.025f,.16f,.8660254f}; // 30 degrees
-	inline constexpr corridor exit{.10f,1.7f,.13f,-.06f,.22f,.7660444f}; // 40 degrees
+	// Generous center-eye corridor that accommodates dominant left/right eye
+	// offset (~3.2 cm), upward-aimed muzzle tilt, pistols and rifles while still
+	// rejecting hip-fire (entry facing = 34 deg so 35 deg comfort-approach test holds).
+	inline constexpr corridor entry{.08f,1.5f,.14f,-.14f,.22f,.8290376f}; // 34 degrees
+	inline constexpr corridor exit{.05f,1.7f,.18f,-.18f,.26f,.7071068f}; // 45 degrees
 	inline constexpr float sight_reach_meters=.60f;
 	inline bool valid_sight_distance(float meters) noexcept
 	{

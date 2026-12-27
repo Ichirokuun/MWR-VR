@@ -11,6 +11,7 @@
 #include "underbarrel_runtime.hpp"
 #include "weapon_hud_warning.hpp"
 #include "component/scheduler.hpp"
+#include "component/console.hpp"
 #include "loader/component_loader.hpp"
 #include "game/game.hpp"
 #include <utils/hook.hpp>
@@ -35,8 +36,11 @@ namespace vr::gameplay::weapon_hud
 			__try
 			{
 				capacity=def->clipSize;
-				maximum_reserve=field<int>(def,0x6e8);
-				low_threshold=field<float>(def,0xbc0);
+				// MWR WeaponDef: maxAmmo +0x640, low-ammo threshold +0xaf0 (H2 +0x6e8/+0xbc0);
+				// read by the same Game.GetPlayerMaxStockAmmo/GetPlayerClipLowAmmoThreshold
+				// Lua builtins (0x1401227B0 / 0x140122590).
+				maximum_reserve=field<int>(def,0x640);
+				low_threshold=field<float>(def,0xaf0);
 				const auto* native_name=def->szInternalName;
 				if (reinterpret_cast<std::uintptr_t>(native_name)<0x10000) return false;
 				for (std::size_t i=0;i<name.size();++i)
@@ -58,9 +62,10 @@ namespace vr::gameplay::weapon_hud
 			source_snapshot out;
 			if (!display_definition(game::weapon_defs[definition],name,out.capacity,out.maximum_reserve,out.low_threshold) ||
 				out.capacity<=0 || out.capacity>1024) return {};
-			out.clip_type=utils::hook::invoke<int>(0x1406A1BF0,definition,false);
-			if (!std::isfinite(out.low_threshold) || out.low_threshold<0 || out.low_threshold>1 || out.maximum_reserve<0 ||
-				out.clip_type<0 || out.clip_type>32) return {};
+			// H1 has no Game.GetPlayerWeaponClipType: the weaponinfo Lua picks its pip
+			// graphic from WeaponNameToClipType[name], so no native clip type is read.
+			out.clip_type=0;
+			if (!std::isfinite(out.low_threshold) || out.low_threshold<0 || out.low_threshold>1 || out.maximum_reserve<0) return {};
 			out.owner=owner;out.definition=definition;out.channel=channel;out.reference=reference;
 			out.loaded=loaded;out.reserve=reserve;out.name=name.data();
 			return out;
@@ -68,7 +73,12 @@ namespace vr::gameplay::weapon_hud
 		void sample()
 		{
 			std::array<source_snapshot,source_count> batch{};
-			if (ready && weapons::carry::active() && game::CL_IsCgameInitialized() && game::g_entities[0].client)
+			// The game's own ammo UI is the "always show ammo" presentation; otherwise the
+			// reload-only wrist counter (ammo_counter) stays in charge.
+			const auto* counter=game::Dvar_FindVar("vr_ammoCounter");
+			const auto* always=game::Dvar_FindVar("vr_ammoCounterAlways");
+			const bool wanted=counter && counter->current.enabled && always && always->current.enabled;
+			if (ready && wanted && weapons::carry::active() && game::CL_IsCgameInitialized() && game::g_entities[0].client)
 			{
 				const auto held=weapons::carry::held_instances();
 				const auto input=controller_input::latest();
@@ -135,11 +145,13 @@ namespace vr::gameplay::weapon_hud
 	{
 		void post_unpack() override
 		{
-			constexpr std::uint8_t reserve[]{0x66,0x0f,0x6e,0x80,0xe8,0x06,0,0},low[]{0x8b,0x88,0xc0,0x0b,0,0};
+			// MWR: movd xmm0,[rax+0x640] in GetPlayerMaxStockAmmo (0x140122821) and
+			// mov ecx,[rax+0xaf0] in GetPlayerClipLowAmmoThreshold (0x140122601).
+			constexpr std::uint8_t reserve[]{0x66,0x0f,0x6e,0x80,0x40,0x06,0,0},low[]{0x8b,0x88,0xf0,0x0a,0,0};
 			std::array<std::uint8_t,8> mask{};mask.fill(0xff);
-			ready=utils::hook_validation::verify_masked_bytes(reinterpret_cast<void*>(0x140346B5D),{reserve,mask.data(),sizeof(reserve)}) &&
-				utils::hook_validation::verify_masked_bytes(reinterpret_cast<void*>(0x14034682D),{low,mask.data(),sizeof(low)}) &&
-				utils::hook_validation::validate_executable_target(reinterpret_cast<void*>(0x1406A1BF0));
+			ready=utils::hook_validation::verify_masked_bytes(reinterpret_cast<void*>(0x140122821),{reserve,mask.data(),sizeof(reserve)}) &&
+				utils::hook_validation::verify_masked_bytes(reinterpret_cast<void*>(0x140122601),{low,mask.data(),sizeof(low)});
+			if (!ready) console::error("[VR HUD] native ammo field layout rejected\n");
 			scheduler::loop(sample,scheduler::pipeline::server);
 		}
 	};

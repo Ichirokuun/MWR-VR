@@ -99,6 +99,21 @@ namespace vr::gameplay::weapons::mwr_shared
 	}};
 	// ak47: MWR viewmodel_ak47 (ak47); slide j_bolt2, bullets tag_bullet.
 	inline const reload_profile ak47_reload = mwr_rebase::rebase(ak47::physical, {.id = "mwr_ak47", .receiver = "viewmodel_ak47", .magazine_bone = "tag_clip", .slide_bone = "j_bolt2", .bullets_bone = "tag_bullet", .magazine_model = "wpn_h1_ak47_clip", .magazine_bind = {{6.324782f, 0.015013f, 1.896138f}, {0.0000000f, 0.0000000f, 0.0000000f, 1.0000000f}}, .slide_bind = {{8.942360f, -0.281669f, 3.496124f}, {0.0000000f, 0.0000000f, 0.0000000f, 1.0000000f}}, .slide_same_part = true, .keep_mechanism = false, .magazine_from_receiver = true, .magazine_in_wrist = &ak47_magazine_in_wrist, .magazine_fingers = ak47_magazine_fingers});
+	// Wrists: ak47 native idle (record_001.jsonl h1_wpn_asl_ak47_idle). The MW2 rifle-mode wrists sat the
+	// trigger hand 0.72 units high on viewmodel_ak47, so the fingers cut through the receiver.
+	inline const profile ak47_hand = [] {auto p = ak47::assemblies[0]; p.wrists = {{{{10.733239f, 2.136861f, 1.045788f}, {0.4340375f, -0.1088766f, -0.1072141f, 0.8878415f}}, {{-2.744923f, -1.793868f, -1.165974f}, {-0.0572854f, -0.6259859f, 0.7651079f, -0.1395351f}}}}; return p;}();
+	// ak47_grenadier: viewmodel_ak47 + attach_h1_launcher_gp25_vm. ak47_hand holds the bare handguard, which
+	// puts the support hand through the launcher. H2's GP-25 recipe moved the support wrist from its bare
+	// rifle pose by a fixed offset in gun space; apply that same offset (and rotation delta) to the MWR
+	// native bare wrist: pos = H2 gp25 + (MWR bare - H2 bare), rot = (MWR bare * H2 bare^-1) * H2 gp25.
+	inline const profile ak47_gp25_hand = [] {
+		auto p = ak47_hand;
+		p.variant = "mwr_rebased";
+		p.wrists[0] = {{10.279855f, 2.579330f, -0.416054f}, {0.7649549f, -0.2034077f, 0.0326848f, 0.6102466f}};
+		p.fingers = ak47::gp25_pose;
+		p.free_hand_reference = &ak47_hand.wrists;
+		return p;
+	}();
 	// ak74u magazine grasp: record_005.jsonl h1_wpn_smg_ak74u_reload t=0.477.
 	inline constexpr hands::anchor ak74u_magazine_in_wrist{{5.828254f, 2.151583f, 0.100950f}, {-0.7522615f, 0.3478194f, -0.3060037f, 0.4684933f}};
 	inline constexpr std::array<joint_pose, 18> ak74u_magazine_fingers{{
@@ -302,13 +317,13 @@ namespace vr::gameplay::weapons::mwr_shared
 	// stinger: MWR viewmodel_stinger (stinger); original mechanics kept.
 	// p90: MWR viewmodel_p90 (p90), viewmodel_p90_sp (p90_silencer, scoutsniper: same 37 bones, binds and idle); slide j_bolt, bullets tag_bullet_single.
 	inline const reload_profile p90_reload = mwr_rebase::rebase(p90::physical, {.id = "mwr_p90", .receiver = "viewmodel_p90", .magazine_bone = "tag_clip", .slide_bone = "j_bolt", .bullets_bone = "tag_bullet_single", .magazine_model = nullptr, .magazine_bind = {{5.896818f, 0.000000f, 3.248346f}, {0.0000000f, 0.0000000f, 0.0000000f, 1.0000000f}}, .slide_bind = {{5.118773f, 0.984914f, 2.598390f}, {0.0000000f, 0.0000000f, 0.0000000f, 1.0000000f}}, .slide_same_part = true, .keep_mechanism = true, .magazine_from_receiver = true});
-	inline const std::array<profile, 27> profiles{{
+	inline const std::array<profile, 29> profiles{{
 		mwr_rebase::adopt(m16::bare, "mwr_m16", "viewmodel_m16", &m16_reload, false),
 		// m16_grenadier (bog_a): viewmodel_m16a4_sp_gl has viewmodel_m16's 31 bones and binds; the
 		// original M16 GL recipe puts the support hand on attach_h1_launcher_m203_m16_vm.
 		mwr_rebase::adopt(m16::grenadier, "mwr_m16", "viewmodel_m16a4_sp_gl", &m16_reload, false),
 		mwr_rebase::adopt(m4::foregrip, "mwr_m4", "viewmodel_m4a1_sp", &m4_reload, false),
-		mwr_rebase::adopt(ak47::assemblies[0], "mwr_ak47", "viewmodel_ak47", &ak47_reload, false),
+		mwr_rebase::adopt(ak47_hand, "mwr_ak47", "viewmodel_ak47", &ak47_reload, false),
 		mwr_rebase::adopt(ak74u_hand, "mwr_ak74u", "viewmodel_ak74u_sp", &ak74u_reload, false),
 		mwr_rebase::adopt(mp5_hand, "mwr_mp5", "viewmodel_mp5_sp", &mp5_reload, false),
 		mwr_rebase::adopt(mp5_hand, "mwr_mp5_wet", "viewmodel_mp5_sp_wet", &mp5_wet_reload, false),
@@ -334,11 +349,26 @@ namespace vr::gameplay::weapons::mwr_shared
 		mwr_rebase::adopt(stinger::base, "stinger", "viewmodel_stinger", stinger::base.reload, true),
 		mwr_rebase::adopt(p90::assemblies[0], "mwr_p90", "viewmodel_p90", &p90_reload, true),
 		mwr_rebase::adopt(p90::assemblies[0], "mwr_p90", "viewmodel_p90_sp", &p90_reload, true),
+		// m4_grenadier (bog_a): same viewmodel_m4a1_sp receiver as the plain M4, told apart by the
+		// attach_h1_launcher_m203_vm model. m4::foregrip puts the support hand on a vertical foregrip
+		// that the H1 M4 never carries; the M203 variant holds the launcher/handguard like the M16 GL.
+		mwr_rebase::adopt(m4::grenadier, "mwr_m4", "viewmodel_m4a1_sp", &m4_reload, false),
+		mwr_rebase::adopt(ak47_gp25_hand, "mwr_ak47", "viewmodel_ak47", &ak47_reload, false),
 	}};
+	inline constexpr std::string_view m4_launcher_model = "attach_h1_launcher_m203_vm";
+	inline constexpr std::string_view ak47_launcher_model = "attach_h1_launcher_gp25_vm";
 	inline profile_match select(std::span<const hands::model_definition> models,
 		const hands::model_definition& receiver, const hands::rig& rig,
 		std::span<const hands::bone_definition> bones) noexcept
 	{
+		if (receiver.name == "viewmodel_m4a1_sp")
+			for (const auto& model : models)
+				if (model.name == m4_launcher_model)
+					return mwr_rebase::bind_attachments(profiles[profiles.size() - 2], models, receiver, rig, bones);
+		if (receiver.name == "viewmodel_ak47")
+			for (const auto& model : models)
+				if (model.name == ak47_launcher_model)
+					return mwr_rebase::bind_attachments(profiles.back(), models, receiver, rig, bones);
 		for (const auto& p : profiles)
 			if (p.receiver == receiver.name) return mwr_rebase::bind_attachments(p, models, receiver, rig, bones);
 		return {nullptr, "MWR shared receiver not listed"};

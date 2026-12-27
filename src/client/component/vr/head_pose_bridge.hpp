@@ -65,6 +65,9 @@ namespace vr::head_pose_bridge
 		std::uint64_t game_view_history_fallbacks{}; // Frames kept on the last head yaw after lasting misses.
 	};
 
+	// World units added to the drawn view (not to native_origin, so server traces
+	// still map the visual pose onto the server eye).
+	inline std::atomic<float> view_lift{};
 	struct spatial_frame
 	{
 		tracking_pose reference{};

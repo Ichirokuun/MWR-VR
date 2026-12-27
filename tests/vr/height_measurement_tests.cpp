@@ -1,4 +1,5 @@
 #include "component/vr/height_measurement.hpp"
+#include "component/vr/player_height.hpp"
 #include <cassert>
 #include <limits>
 
@@ -35,4 +36,22 @@ int main()
 	capture.reset();
 	assert(capture.update(true,true,state::holding,value,.1f)==state::release);
 	assert(capture.progress()==0);
+
+	// Cross-validation between floor eye height and T-pose grip span.
+	bool used_span = false;
+	// Standing on calibrated floor (169 cm, eye 1.58 m, span 1.444 m): keeps exact floor height.
+	auto h = vr::player_height::resolve_height_cm(1.58f, 1.444f, &used_span);
+	assert(h && *h == 169.f && !used_span);
+	// Ape index variation within 16 cm still trusts calibrated floor.
+	h = vr::player_height::resolve_height_cm(1.58f, 1.54f, &used_span);
+	assert(h && *h == 169.f && !used_span);
+	// Seated or miscalibrated Guardian/VDXR floor (eye 1.17 m -> 128 cm) with adult span 1.444 m:
+	// falls back to T-pose span (~168 cm) instead of shrinking player to 128 cm.
+	h = vr::player_height::resolve_height_cm(1.17f, 1.444f, &used_span);
+	assert(h && *h == 168.f && used_span);
+	// Very low seated eye (0.95 m, below standing floor min) or missing floor still resolves from span.
+	h = vr::player_height::resolve_height_cm(0.95f, 1.444f, &used_span);
+	assert(h && *h == 168.f && used_span);
+	h = vr::player_height::resolve_height_cm(std::nullopt, 1.50f, &used_span);
+	assert(h && *h == 175.f && used_span);
 }

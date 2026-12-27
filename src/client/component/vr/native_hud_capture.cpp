@@ -372,7 +372,9 @@ namespace vr::native_hud_capture
 			std::array<char, 96> name_storage{};
 			const auto name = material_name(command, name_storage);
 			if (name != "h1_hud_weapwidget_border" && name != "h1_hud_weapwidget_nullnum" &&
-				name != "black" && name != "white") return false;
+				name != "black" && name != "white" &&
+				// MWR caliber label atlas (same black-subtractive blend as the border).
+				name.substr(0,34) != "h1_hud_weapwidget_firearms_labels_") return false;
 			if (name != "black" && (quad.color & 0xffffff) != 0) return false;
 			game::Material material{};
 			if (!utils::native_memory::read_bytes(&material, field<const void*>(command, 8), sizeof(material)) ||
@@ -1049,7 +1051,7 @@ namespace vr::native_hud_capture
 			// Shader binding is established by the native handler/flush, not here.
 			const auto* selected_command = *cursor;
 			copying_scope = selected;
-			const auto exit = gsl::finally([] { copying_scope = nullptr; });
+			engine_stereo_draw_indexed::set_draw_copy_active(true); const auto exit = gsl::finally([] { engine_stereo_draw_indexed::set_draw_copy_active(false); copying_scope = nullptr; });
 			selected->copying_command = selected_command;
 			// Private scratch keeps the submitted stream immutable. Native handlers
 			// still shape and draw all glyphs, including localized text and shadows.

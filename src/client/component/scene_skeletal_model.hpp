@@ -21,6 +21,9 @@ namespace scene_models
 		static constexpr unsigned scene_begin=4004,capacity=8;
 		skeletal_model();~skeletal_model();
 		bool create(game::XModel*,pose_provider=nullptr,pose_observer=nullptr);
+		void reset();
+		const void* object_ptr() const noexcept;
+		bool valid() const noexcept {return bool(data_);}
 		// Absolute world-space bones. The provider converts them to the current
 		// native render origin while applying the pose, including cache reuse.
 		// model_scale describes the matching local mesh to the observer; the

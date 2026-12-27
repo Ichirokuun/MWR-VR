@@ -47,6 +47,16 @@ namespace vr::settings
 		.name = "vr_runtimeBackend",
 		.values = {"openxr", "openvr"},
 		.label_keys = {"choice.openxr", "choice.openvr"}};
+	// Upscaling (OpenXR and OpenVR; applied when VR starts). The engine renders each eye at render_scale
+	// of the headset's recommended size and the selected upscaler fills the eye image.
+	inline constexpr choice_setting upscaler{
+		.name = "vr_upscaler",
+		.values = {"off", "fsr1", "dlss"},
+		.label_keys = {"choice.disabled", "choice.fsr1", "choice.dlss"}};
+	inline constexpr number_setting render_scale{"vr_renderScale", 67.f, 50.f, 100.f, 1.f};
+	inline constexpr number_setting upscaler_sharpness{"vr_upscalerSharpness", 80.f, 0.f, 100.f, 1.f};
+	// DLSS 5 neural rendering strength, percent (applies live; DLSSNR.Intensity).
+	inline constexpr number_setting neural_intensity{"vr_neuralIntensity", 100.f, 0.f, 100.f, 5.f};
 	inline constexpr choice_setting controller_pose_mode{
 		.name = "vr_controllerPoseMode",
 		.values = {"standard", "legacy"},
@@ -55,15 +65,21 @@ namespace vr::settings
 	inline constexpr choice_setting control_hand{.name="vr_controlHand",.values={"right","left"},.label_keys={"choice.rightHand","choice.leftHand"}};
 	inline constexpr choice_setting weapon_grip_mode{.name="vr_weaponGripMode",.values={"hold","toggle"},.label_keys={"choice.gripHold","choice.gripToggle"}};
 	inline constexpr choice_setting pistol_holster_side{.name="vr_pistolHolsterSide",.values={"right","left"},.label_keys={"choice.rightSide","choice.leftSide"}};
+	inline constexpr choice_setting body_item_display{
+		.name = "vr_bodyItemDisplay",
+		.values = {"items", "icons", "none"},
+		.default_index = 0,
+		.label_keys = {"choice.bodyItemsReal", "choice.bodyItemsIcons", "choice.bodyItemsNone"}};
 	inline constexpr choice_setting tracer_style{
 		.name = "vr_tracerStyle",
 		.values = {"native", "blaze", "cerulean", "royal", "anime", "independence_1776", "rainbow"},
 		.label_keys = {"choice.tracerNative", "choice.tracerBlaze", "choice.tracerCerulean", "choice.tracerRoyal",
 			"choice.tracerAnime", "choice.tracer1776", "choice.tracerRainbow"}};
 	inline constexpr std::array choices{
+		body_item_display,
 		tracer_style,
 	    control_hand,pistol_holster_side,weapon_grip_mode,
-		runtime_backend, controller_pose_mode, killfeed_style,
+		runtime_backend, upscaler, controller_pose_mode, killfeed_style,
 	    choice_setting{
 	        .name = turn_mode, .values = {"smooth", "snap"}, .label_keys = {"choice.smooth", "choice.snap"}},
 	    choice_setting{.name = recoil_penalty,
@@ -117,13 +133,18 @@ namespace vr::settings
 	inline constexpr boolean_setting quick_reload{"vr_quickReload", true};
 	// MWR: native reload (B / empty magazine) with the stock animation instead of physical feeds.
 	inline constexpr boolean_setting auto_reload{"vr_autoReload", false};
+	// MWR: full-body IK player torso and legs (full_body_runtime.cpp); off restores arms-only view.
+	inline constexpr boolean_setting full_body{"vr_fullBody", true};
 	// MWR: released weapons return to their holster; a picked-up one replaces the holstered gun (weapon_carry_runtime.cpp).
 	inline constexpr boolean_setting auto_holster{"vr_autoHolster", false};
 	inline constexpr boolean_setting original_ak_attachment{"vr_originalAKMagazine", false};
+	// Off-hand Grip (instead of Trigger) pulls the magazine out of the weapon (#16-4).
+	inline constexpr boolean_setting grip_magazine{"vr_gripMagazine", false};
 	inline constexpr boolean_setting chambering_guide{"vr_chamberingGuide", true}; // MWR: on by default
 	inline constexpr boolean_setting physical_ladders{"vr_physicalLadders", true};
 	inline constexpr boolean_setting ammo_counter{"vr_ammoCounter", true};
 	inline constexpr boolean_setting ammo_counter_always{"vr_ammoCounterAlways", false};
+	inline constexpr boolean_setting neural_rendering{"vr_neuralRendering", false};
 	inline constexpr boolean_setting smart_ammo_selection{"vr_smartAmmoSelection", true};
 	inline constexpr boolean_setting launcher_head_aim{"vr_launcherHeadAim", false};
 	inline constexpr boolean_setting discard_ammo_penalty{"vr_discardAmmoPenalty", false};
@@ -158,12 +179,15 @@ namespace vr::settings
 		                              hand_angles_initialized[0], hand_angles_initialized[1],
 		                              quick_reload,
 		                              auto_reload,
+		                              full_body,
 		                              auto_holster,
 	                              original_ak_attachment,
+	                              grip_magazine,
 		                              chambering_guide,
 		                              physical_ladders,
 		                              ammo_counter,
 		                              ammo_counter_always,
+		                              neural_rendering,
 		                              smart_ammo_selection,
 		                              launcher_head_aim,
 		                              discard_ammo_penalty,
@@ -268,6 +292,9 @@ namespace vr::settings
 	inline constexpr std::array numbers{turn_speed,
 		first_person_scale,
 		world_size,
+		render_scale,
+		upscaler_sharpness,
+		neural_intensity,
 		independent_hand_angles[0][0], independent_hand_angles[0][1], independent_hand_angles[0][2],
 		independent_hand_angles[1][0], independent_hand_angles[1][1], independent_hand_angles[1][2],
 		standard_independent_hand_angles[0][0], standard_independent_hand_angles[0][1], standard_independent_hand_angles[0][2],

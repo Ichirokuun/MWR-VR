@@ -55,9 +55,14 @@ namespace vr
 		[[nodiscard]] bool contains(const std::uintptr_t identity) const noexcept
 		{
 			if (identity == 0) return false;
-			const auto start = detail::stereo_pointer_slot<buckets>(identity) * ways;
+			const auto* const slot = &entries_[detail::stereo_pointer_slot<buckets>(identity) * ways];
+			if constexpr (ways == 4)
+			{
+				return ((slot[0] == identity) | (slot[1] == identity) |
+					(slot[2] == identity) | (slot[3] == identity)) != 0;
+			}
 			for (std::size_t i{}; i < ways; ++i)
-				if (entries_[start + i] == identity) return true;
+				if (slot[i] == identity) return true;
 			return false;
 		}
 
@@ -76,6 +81,6 @@ namespace vr
 		void clear() noexcept { entries_.fill(0); }
 
 	private:
-		std::array<std::uintptr_t, Capacity> entries_{};
+		alignas(32) std::array<std::uintptr_t, Capacity> entries_{};
 	};
 }

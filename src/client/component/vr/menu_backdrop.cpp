@@ -1,5 +1,6 @@
 #include <std_include.hpp>
 #include "menu_backdrop.hpp"
+#include "eye_composition.hpp"
 
 namespace vr::menu_backdrop
 {
@@ -15,6 +16,8 @@ namespace vr::menu_backdrop
 	}
 	void publish(snapshot value) noexcept
 	{
+		if (value.canvas)
+			eye_composition::request_scene_depth(350);
 		const std::lock_guard lock(mutex);
 		current = std::move(value);
 	}

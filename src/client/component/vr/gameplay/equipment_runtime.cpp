@@ -6,6 +6,7 @@
 #include "shield_geometry.hpp"
 #include "hand_interaction/runtime.hpp"
 #include "equipment_runtime.hpp"
+#include "body_item_display.hpp"
 #include "held_item_pose.hpp"
 #include "carry_interaction.hpp"
 #include "knife_profile.hpp"
@@ -137,13 +138,19 @@ namespace vr::gameplay::equipment
 			// Final chest/held placement is refined against the actual view record.
 			if (s.knife.holder==hand::none)
 			{
-				if(!sequences::chest_equipment_visible())return;
+				if(!sequences::chest_equipment_visible()){body_item_display::clear_slot(body_item_display::slot_id::knife);return;}
 				head_pose_bridge::spatial_frame body;
 				if (!head_pose_bridge::get_spatial_frame(body) || body.generation!=s.reference || !fresh(body.captured_at,clock::now())) return;
-				const auto chest=locate_chest(body);if (!chest.valid) return;s.world=knife_profile::stowed(chest,s.bayonet,first_person_size::value());
+				const auto chest=locate_chest(body);if (!chest.valid) return;
+				const auto slot_frame=head_pose_bridge::body_slots_frame(body);
+				body_item_display::publish_slot(body_item_display::slot_id::knife,body_item_display::icon_kind::knife,
+					chest.anchors[0].position,slot_frame.head_yaw_axis[1],slot_frame.units_per_meter);
+				if(!body_item_display::show_real_items())return;
+				s.world=knife_profile::stowed(chest,s.bayonet,first_person_size::value());
 			}
 			else
 			{
+				body_item_display::clear_slot(body_item_display::slot_id::knife);
 				// MWR: the held knife follows the latest tracked wrist (no render-time hand record).
 				const auto h=unsigned(s.knife.holder);anchor wrist;
 				if(held_item::visual_wrist(int(h),wrist))s.world=compose({wrist.position,normalize(multiply(wrist.rotation,s.basis[h])),first_person_size::value()},in_hand(s,h));
@@ -164,7 +171,7 @@ namespace vr::gameplay::equipment
 			state s;{const std::lock_guard lock(mutex);s=published;}
 				if (!running() || cheats::waist_pickaxes() || variant!=int(s.bayonet) || !s.visible || !fresh(s.at,clock::now())) return result::omit;
 			const bool held=vr::valid_hand(s.knife.holder);
-			if(!held && !sequences::chest_equipment_visible())return result::omit;
+			if(!held && (!sequences::chest_equipment_visible() || !body_item_display::show_real_items()))return result::omit;
 			// MWR: no render-time skeleton record; follow the arm's current placement origin.
 			if(!weapon_render_pose::available())return held?result::unchanged:render_origin_rebase::apply(p.record,current,previous);
 			std::array<float,12> camera{};vec origin{};hands::attachments::solved pose;

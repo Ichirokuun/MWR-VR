@@ -233,6 +233,7 @@ namespace vr::gameplay::weapon_laser
 				const std::lock_guard lock(mutex);
 				samples[cursor++ % samples.size()] = value;
 			}
+			eye_composition::request_scene_depth(300);
 			++traced;
 			// Replace the early beam and its post_light with a scene-bound depth-tested draw.
 		}
@@ -310,6 +311,7 @@ namespace vr::gameplay::weapon_laser
 		{++suppressed;return;}
 		const std::lock_guard lock(mutex);
 		mounted_samples[mounted_cursor++%mounted_samples.size()]={ray,surface};++mounted_traced;
+		eye_composition::request_scene_depth(300);
 	}
 	class component final : public component_interface
 	{

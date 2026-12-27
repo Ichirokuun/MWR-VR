@@ -52,6 +52,9 @@ namespace scene_models
 	// preparation worker; never retain objects or acquire gameplay authority.
 	using visibility_callback = bool(*)(const void* object) noexcept;
 	void on_preserve_hand_visibility(visibility_callback function);
+	// Suppress primary-camera visibility (vis[0] = 0) while leaving sun/spot shadow
+	// cascades intact, for shadow-only full-body + head caster DObjs.
+	void on_suppress_primary_visibility(visibility_callback function);
 	// Select exact persistent lighting identities of hand-attached rigid parts.
 	// World props, storage and falling items must not opt into this policy.
 	using rigid_visibility_callback=bool(*)(const void* entry) noexcept;

@@ -6,6 +6,7 @@
 #include "steamvr_input_status.hpp"
 #include "../controller_input.hpp"
 #include "../desktop_mirror.hpp"
+#include "../dlss_inputs.hpp"
 #include "../engine_scene_resolution.hpp"
 #include "../head_pose_bridge.hpp"
 #include "../vr_runtime.hpp"
@@ -153,6 +154,9 @@ namespace vr::diagnostics::detail
 		output << " format=" << runtime_status.color_format;
 		output << " recommended=" << runtime_status.recommended_eye_width << 'x'
 			<< runtime_status.recommended_eye_height;
+		output << " upscaler_scene=" << runtime_status.upscaler_scene_width << 'x' << runtime_status.upscaler_scene_height
+		       << " dlss_error=" << (runtime_status.dlss_error.empty() ? "none" : runtime_status.dlss_error) << " dlss_inputs=("
+		       << dlss_inputs::status() << ')';
 		output << " blend_mode=" << available(runtime_status.blend_mode) << '\n';
 		const auto resolution = engine_scene_resolution::get_report();
 		output << "  native_resolution: state=" << engine_scene_resolution::to_string(resolution.state)

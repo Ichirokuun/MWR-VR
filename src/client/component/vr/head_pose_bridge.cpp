@@ -750,6 +750,8 @@ namespace vr::head_pose_bridge
 		for (unsigned i=0;i<3;++i) composed_origin[i]+=turn_offset_meters[i]*world_scale;
 		for(unsigned world_axis=0;world_axis<3;++world_axis)for(unsigned i=0;i<3;++i)
 			composed_origin[world_axis]+=head_offset[i]*base_yaw_axis[i][world_axis];
+		const float lift = ordinary ? view_lift.load() : 0.f;
+		composed_origin[2] += lift;
 		const auto& composed_axis=composed.axis;
 		if (!finite_vector(composed_origin) || !valid_rotation(composed_axis))
 		{
@@ -791,6 +793,7 @@ namespace vr::head_pose_bridge
 		for (unsigned i=0;i<3;++i) tracking_origin[i]+=turn_offset_meters[i]*world_scale;
 		for(unsigned coordinate=0;coordinate<3;++coordinate)for(unsigned i=0;i<3;++i)
 			tracking_origin[coordinate]+=(head_offset[i]-local_position_units[i])*base_yaw_axis[i][coordinate];
+		tracking_origin[2] += lift;
 		camera_frame = {reference_pose, tracking_origin, base_yaw_axis, world_scale, recenter_count,
 			std::chrono::steady_clock::now()};
 		camera_frame.head_position = composed_origin;

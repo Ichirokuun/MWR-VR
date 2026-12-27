@@ -10,11 +10,10 @@ namespace scene_models
 {
 	namespace
 	{
-		constexpr std::uintptr_t create_object=0x140653180,free_object=0x1406539D0;
-		constexpr std::uintptr_t calc_pose=0x14038C9E0,lock_object=0x140659010,unlock_object=0x1406596C0;
-		// R_AddDObjToScene tests bit 13 before its single-model/no-XAnim-tree
-		// shortcut. That shortcut renders only the cpose and discards our bones.
-		constexpr unsigned force_skeletal_scene=0x2000;
+		// MWR addresses (verified against empty_hands_native.cpp and hands/component.cpp).
+		constexpr std::uintptr_t create_object=0x140465230,free_object=0x140465AF0;
+		constexpr std::uintptr_t calc_pose=0x140167B60,lock_object=0x14046B0E0,unlock_object=0x14046B790;
+		constexpr std::uintptr_t render_view_pointer=0x1420C9A18;
 		std::mutex registry_mutex;
 		std::array<skeletal_model*,skeletal_model::capacity> registry{};
 		std::array<std::atomic<const void*>,skeletal_model::capacity> objects{};
@@ -28,9 +27,7 @@ namespace scene_models
 				check(calc_pose,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10}) &&
 				check(lock_object,std::array<std::uint8_t,10>{0x48,0x89,0x5c,0x24,0x08,0x57,0x48,0x83,0xec,0x20}) &&
 				check(unlock_object,std::array<std::uint8_t,8>{0xc7,0x41,0x18,0,0,0,0,0xc3}) &&
-				check(0x140775C6E,std::array<std::uint8_t,15>{0x41,0x8b,0xd9,0x45,0x8b,0xe8,0xc1,0xeb,0x0d,0x41,0x8b,0xf1,0x83,0xe3,0x01}) &&
-				check(0x140775CFF,std::array<std::uint8_t,8>{0x85,0xdb,0x0f,0x85,0x4a,0x01,0x00,0x00}) &&
-				check(0x1403D5A19,std::array<std::uint8_t,8>{0xc7,0x44,0x24,0x2c,0xc0,0x0f,0,0});
+				check(0x1401AEA69,std::array<std::uint8_t,8>{0xc7,0x44,0x24,0x2c,0xc0,0x0f,0,0});
 			return ready;
 		}
 	}
@@ -58,10 +55,19 @@ namespace scene_models
 	void skeletal_model::enable() noexcept {skeleton_hook_ready=true;}
 	skeletal_model::~skeletal_model()
 	{
+		reset();
+	}
+	void skeletal_model::reset()
+	{
 		if(!data_)return;
 		// Owner retires only at the native asset/render drain, like carried DObjs.
 		{const std::lock_guard lock(registry_mutex);objects[data_->slot]=nullptr;registry[data_->slot]=nullptr;}
 		if(data_->created)utils::hook::invoke<void>(free_object,data_->object.data());
+		data_.reset();
+	}
+	const void* skeletal_model::object_ptr() const noexcept
+	{
+		return data_ ? data_->object.data() : nullptr;
 	}
 	bool skeletal_model::create(game::XModel* model,pose_provider provider,pose_observer observer)
 	{
@@ -89,7 +95,7 @@ namespace scene_models
 			auto& data=*item->data_;const std::lock_guard pose_lock(data.mutex);
 			data.accepted=nullptr;
 			game::DObjAnimMat* matrices{};std::memcpy(&matrices,data.object.data()+0xa8,sizeof(matrices));
-			const auto* view=*reinterpret_cast<const std::byte* const*>(0x141E39D30);
+			const auto* view=*reinterpret_cast<const std::byte* const*>(render_view_pointer);
 			if(!matrices || !view)return;
 			std::array<float,3> offset{};std::memcpy(offset.data(),view+0x58,sizeof(offset));
 			for(float x:offset)if(!std::isfinite(x) || std::abs(x)>1e7f)return;
@@ -133,7 +139,7 @@ namespace scene_models
 		bool accepted{};{const std::lock_guard lock(data.mutex);accepted=matrices && matrices==data.accepted;}
 		utils::hook::invoke<void>(unlock_object,data.object.data());
 		if(!accepted){data.visible=false;return false;}
-		auto light=origin;game::R_AddDObjToScene(data.object.data(),&data.pose,scene_begin+data.slot,flags|force_skeletal_scene,light.data(),0.f,0,0);
+		auto light=origin;game::R_AddDObjToScene(data.object.data(),&data.pose,scene_begin+data.slot,flags,light.data(),0.f,0,0);
 		data.visible=true;return true;
 	}
 }

@@ -10,12 +10,16 @@ namespace vr::gameplay::weapons::carry
 		float waist_width{.23f},waist_down{.60f},back_distance{.22f},back_down{.24f};
 		float waist_radius{.16f},back_radius{.20f};
 	};
-	struct holsters {bool valid{};std::array<hands::vec,3> centers{};std::array<float,3> radii{};std::array<body_reach_volume,3> volumes{};};
+	struct holsters
+	{
+		bool valid{};std::array<hands::vec,3> centers{};std::array<float,3> radii{};std::array<body_reach_volume,3> volumes{};
+	};
 	inline hands::quat holster_rotation(const std::array<hands::vec,3>& body_axis,location slot) noexcept
 	{
 		using namespace hands;
 		const auto forward=body_axis[0],up=body_axis[2];
 		if (slot==location::back) return from_axis({up,body_axis[1],scale(forward,-1)});
+
 		// Gun +X is the barrel, +Z is the slide/top. Point the muzzle down,
 		// keep the slide forward, and cant the muzzle eight degrees inward.
 		const auto outside=scale(body_axis[1],slot==location::left_waist ? 1.f : -1.f);

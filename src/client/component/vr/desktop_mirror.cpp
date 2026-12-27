@@ -109,7 +109,18 @@ namespace vr::desktop_mirror
 			auto& source = resources.sources[resources.next_source++ % resources.sources.size()];
 			source = {};
 			source.texture = eye.texture;
-			resources.error = device->CreateShaderResourceView(source.texture.Get(), nullptr, &source.view);
+			D3D11_TEXTURE2D_DESC tex_desc{};
+			source.texture->GetDesc(&tex_desc);
+			D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc{};
+			const D3D11_SHADER_RESOURCE_VIEW_DESC* srv_desc_ptr = nullptr;
+			if (tex_desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS)
+			{
+				srv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+				srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+				srv_desc.Texture2D.MipLevels = 1;
+				srv_desc_ptr = &srv_desc;
+			}
+			resources.error = device->CreateShaderResourceView(source.texture.Get(), srv_desc_ptr, &source.view);
 			return source.view.Get();
 		}
 	}

@@ -97,6 +97,13 @@ namespace vr::gameplay::c4_detonator
 			if (!token) return false;
 			const auto* ps = game::g_entities[0].client;
 			if ((view_aimed::native_weapon(ps) & 0x1ff) == token) return true;
+			// Heat (maps/village_defend) clackers are live only while "c4" is the
+			// native weapon: switching away disarms the clacker (clacker_drop ->
+			// clacker_disable), whose reset then skips takeweapon, leaving an empty
+			// "c4" for the rest of the level. Holding that kept a dead detonator in
+			// hand and released every support grip on that side (GitHub #16).
+			const auto* map = game::Dvar_FindVar("mapname");
+			if (map && map->current.string && std::string_view(map->current.string) == "village_defend") return false;
 			const auto ammo = weapons::native_ammunition::observe_carried(ps, token);
 			return ammo.valid && ammo.loaded == 0 && ammo.reserve == 0;
 		}

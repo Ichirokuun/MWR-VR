@@ -68,8 +68,12 @@ namespace vr::gameplay::weapons::physical_reload
 			anchor chamber_model{};bool live_chamber{};
 			anchor liner_model{};bool receiver_liner{}; // MWR G36 receiver interior (back faces)
 			anchor attached_model{};
+			// MWR: the held magazine's pose in the final drawn wrist, so the part can be
+			// re-seated on the wrist bone the arm is rendered from (see prepare_held).
+			int wrist_bone{-1};anchor mag_in_wrist{};
 		};
 		std::array<held_frame,15> held_frames{};
+		std::array<vec,15> submitted_lag{};
 		std::array<vec,15> submitted_view{}; // MWR: view origin each slot's parts were submitted with
 		std::array<held_frame,128> held_poses{};
 		size_t held_cursor{};
@@ -93,6 +97,7 @@ namespace vr::gameplay::weapons::physical_reload
 		constexpr size_t round_lighting_base = 15+8+30+15+15+15;
 		// Held, drops, partition, inserted, live chamber, receiver liner; then MWR counted rounds per index.
 		std::array<unsigned short,round_lighting_base*2> lighting_handles{};
+		std::atomic<std::uint64_t> held_reseats{}; // MWR: held magazines re-seated on the final wrist bone.
 		std::atomic<std::uint64_t> chamber_draws{}; // MWR port diagnostic: live chamber cartridge submits.
 		std::array<std::atomic_uint64_t,4> attachment_attempts{},attachment_accepted{},attachment_stale{},attachment_changed{};
 		std::atomic_int64_t attachment_max_age_us{};
@@ -151,6 +156,31 @@ namespace vr::gameplay::weapons::physical_reload
 				const auto shift=sub(origin,solved);
 				if(!finite(shift) || length(shift)>64.f)return result::unchanged; // stale or foreign record
 				for(int i=0;i<3;++i){placed.origin[i]+=shift[i];previous.origin[i]+=shift[i];}
+				if(part<15)
+				{
+					// Held magazine: it was placed from the wrist at solve time, but the hand is
+					// drawn from the committed (final) wrist bone. Re-seat it on that bone so it
+					// cannot trail the hand (user: pistol magazine lagged behind the hand).
+					held_frame frame;vec lag{};
+					{const std::lock_guard lock(mutex);frame=held_frames[part_slot];lag=submitted_lag[part_slot];}
+					bone live{};
+					if(frame.wrist_bone>=0 && frame.wrist_bone<256 && retains_native_skeleton(frame) &&
+						read(reinterpret_cast<const void*>(frame.matrices),size_t(frame.wrist_bone)*sizeof(bone),live))
+					{
+						using hands::pose_math::compose;using hands::pose_math::inverse;using hands::pose_math::as_anchor;
+						auto old_model=frame.model;old_model.position=add(old_model.position,lag);
+						const auto fresh=compose(as_anchor(live,frame.model.scale),frame.mag_in_wrist);
+						anchor part_rel{{placed.origin[0]-origin[0],placed.origin[1]-origin[1],placed.origin[2]-origin[2]},
+							{placed.quat[0],placed.quat[1],placed.quat[2],placed.quat[3]},frame.model.scale};
+						const auto moved=compose(compose(fresh,inverse(old_model)),part_rel);
+						if(finite(moved.position) && std::isfinite(moved.rotation[3]))
+						{
+							for(int i=0;i<3;++i)placed.origin[i]=moved.position[i]+origin[i];
+							for(int i=0;i<4;++i)placed.quat[i]=moved.rotation[i];
+							previous=placed;++held_reseats;
+						}
+					}
+				}
 				return result::replace;
 			}
 			if(index>=round_lighting_base)return result::unchanged;
@@ -263,7 +293,7 @@ namespace vr::gameplay::weapons::physical_reload
 			for (const auto& hand_frame:frames)
 			{
 			if (!hand_frame.weapon) continue;
-			if (hand_frame.slot<submitted_view.size()) { const auto lag=render_origin_rebase::solve_lag(); const std::lock_guard lock(mutex); for(int i=0;i<3;++i)submitted_view[hand_frame.slot][i]=hand_frame.inserted_origin[i]-lag[i]; }
+			if (hand_frame.slot<submitted_view.size()) { const auto lag=render_origin_rebase::solve_lag(); const std::lock_guard lock(mutex); submitted_lag[hand_frame.slot]=lag; for(int i=0;i<3;++i)submitted_view[hand_frame.slot][i]=hand_frame.inserted_origin[i]-lag[i]; }
 			const auto live = current(hand_frame.view.owner.id());
 			const auto& frozen = hand_frame.view;
 			const auto* object = reinterpret_cast<const void*>(hand_frame.object);
@@ -421,9 +451,9 @@ namespace vr::gameplay::weapons::physical_reload
 					debug_final.position[0]-debug_wrist.position[0],debug_final.position[1]-debug_wrist.position[1],debug_final.position[2]-debug_wrist.position[2]);
 			}
 		}
-		auto result = std::format("held_attachment=native_viewmodel_record matches={} misses={} rejected(record/epoch/state/origin)={}/{}/{}/{} slide_visual=current_pose return=per_profile chamber_draws={}\n",
+		auto result = std::format("held_attachment=native_viewmodel_record matches={} misses={} rejected(record/epoch/state/origin)={}/{}/{}/{} slide_visual=current_pose return=per_profile chamber_draws={} held_reseats={}\n",
 			attachment_matches.load(),attachment_misses.load(),attachment_rejections[0].load(),attachment_rejections[1].load(),
-			attachment_rejections[2].load(),attachment_rejections[3].load(),chamber_draws.load());
+			attachment_rejections[2].load(),attachment_rejections[3].load(),chamber_draws.load(),held_reseats.load());
 		result+=std::format("attachment_submission max_age_us={} retained_native_draws={} order=held/inserted/chamber/partition\n",attachment_max_age_us.load(),retained_attachment_draws.load());
 		for(size_t i=0;i<attachment_attempts.size();++i)
 			result+=std::format("attachment_gate[{}] attempts={} accepted={} stale={} changed={}\n",i,attachment_attempts[i].load(),attachment_accepted[i].load(),attachment_stale[i].load(),attachment_changed[i].load());
@@ -903,6 +933,8 @@ namespace vr::gameplay::weapons::physical_reload
 		held.matrices = reinterpret_cast<std::uintptr_t>(matrix_buffer);
 		held.resource_generation=hands::owned_native::resource_generation(object);
 		held.epoch = epoch; held.model = mag;
+		if(state.ammo.magazine_hand==hand(off))
+		{held.wrist_bone=r.arms[off].wrist;held.mag_in_wrist=compose(inverse(as_anchor(solved[r.arms[off].wrist],r.model_scale)),mag);}
 		held.attached_model=attached;
 		held.units = units;
 		// Pistol and rifle magazines in hand both use the solved hand pose

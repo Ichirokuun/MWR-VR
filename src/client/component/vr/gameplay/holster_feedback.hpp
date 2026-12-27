@@ -5,21 +5,23 @@
 namespace vr::gameplay::weapons::carry
 {
 	inline result back_slot_candidate(const inventory& owned, hand actor, const holsters& slots,
-	                                  hands::vec point, bool allow_storage) noexcept
+	                                  hands::vec point, bool allow_storage, location place = location::back) noexcept
 	{
 		if (!valid_hand(actor)) return {};
 		if (const auto* held = owned.in_hand(actor))
 		{
-			if (!inventory::accepts(*held, location::back) || hit(slots, point) != location::back) return {};
+			if (!inventory::accepts(*held, place) || hit(slots, point) != place) return {};
 			// Reuse the release rules without changing ownership or preparing a native transfer.
 			auto preview = owned;
-			const auto change = preview.release(held->id, 1u << unsigned(actor), location::back, true,
+			const auto change = preview.release(held->id, 1u << unsigned(actor), place, true,
 			                                    [](const instance&) { return false; }, false, allow_storage);
 			if (change.action == outcome::stowed || change.action == outcome::exchanged) return change;
 			return {};
 		}
-		if (draw_contact(owned, slots, point) != location::back) return {};
-		return {outcome::drawn, owned.next_back()->id};
+		if (draw_contact(owned, slots, point) != place) return {};
+		const auto* stowed = place == location::back ? owned.next_back() : owned.in_slot(place);
+		if (!stowed) return {};
+		return {outcome::drawn, stowed->id};
 	}
 
 	class back_slot_feedback

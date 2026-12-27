@@ -41,6 +41,7 @@ namespace ui_scripting
 		const auto lui_campaign_unlock = utils::nt::load_resource(LUI_CAMPAIGN_UNLOCK);
 		const auto lui_subtitles = utils::nt::load_resource(LUI_SUBTITLES);
 		const auto lui_vr_options = utils::nt::load_resource(LUI_VR_OPTIONS);
+		const auto lui_vr_gameplay = utils::nt::load_resource(LUI_VR_GAMEPLAY);
 		const auto lui_vr_height_art = utils::nt::load_resource(LUI_VR_HEIGHT_ART);
 		const auto lua_json = utils::nt::load_resource(LUA_JSON);
 
@@ -565,6 +566,7 @@ namespace ui_scripting
 			load_script("lua_json", lua_json);
 			load_script("lui_vr_height_art", lui_vr_height_art);
 			load_script("lui_vr_options", lui_vr_options);
+			load_script("lui_vr_gameplay", lui_vr_gameplay); // Native weapon ammo UI source adapter (Overlord vr_gameplay).
 		}
 
 		void try_start()

@@ -59,6 +59,7 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 			const game::XSurface* source{}; unsigned bone{};
 			unsigned second_bone{256};
 			bool subtree{};
+			bool body_cut{};
 			game::XSurface original{}, surface{};
 			std::vector<std::uint16_t> indices;
 			Microsoft::WRL::ComPtr<ID3D11Buffer> index_buffer,vertex_buffer,blend_buffer;
@@ -66,7 +67,7 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 		};
 		// No eviction: native asynchronous skin jobs and stereo draw packets may
 		// retain descriptors. Full cache rejects preparation, not in-flight work.
-		std::array<std::unique_ptr<skin_variant>,64> skin_variants{};
+		std::array<std::unique_ptr<skin_variant>,192> skin_variants{};
 		size_t skin_variant_count{};
 		template<class T> bool read(const void* base, size_t offset, T& out) noexcept
 		{
@@ -89,6 +90,11 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 		}
 		void hidden_stub(const void* object, std::uint32_t* bits)
 		{
+			// MWR R_AddDObjSurfaces always invokes DObjGetHidePartBits for the
+			// active DObj before building rigid/skinned surface packets on this thread.
+			skin_owner=object;
+			skin_size=first_person_mesh_size::for_object(object);
+			size_failed=false;
 			utils::hook::invoke<void>(hidden_target,object,bits);
 			frame value;
 			if (!bits || !find(object,value) || value.mode!=part_visibility::surface) return;
@@ -181,10 +187,11 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 							for (size_t n=0;n<skin_variant_count;++n)
 							{
 								const auto& v=*skin_variants[n]; const auto bone=base+v.bone;
-								if (!v.subtree && value.mode!=part_visibility::skinned_groups) continue;
+								if (!v.subtree && !v.body_cut && value.mode!=part_visibility::skinned_groups) continue;
 								const auto selected=[&](unsigned b){return b<256 && (value.bits[b/32]&(0x80000000u>>(b%32)));};
-								const bool root_selected=v.subtree ? value.omitted_arm_root==int(bone) || (value.mode==part_visibility::skinned_groups && selected(bone)) : selected(bone);
-								if (v.source!=source || bone>=256 || !root_selected || (v.second_bone<256 && !selected(base+v.second_bone))) continue;
+								const bool root_selected=v.body_cut ? (value.mode==part_visibility::skinned_groups && selected(bone))
+									: (v.subtree ? value.omitted_arm_root==int(bone) || (value.mode==part_visibility::skinned_groups && selected(bone)) : selected(bone));
+								if (v.source!=source || bone>=256 || !root_selected || (!v.body_cut && v.second_bone<256 && !selected(base+v.second_bone))) continue;
 								game::XSurface current{};
 								if (!read(source,0,current) || std::memcmp(&current,&v.original,sizeof(current))) continue;
 								const auto* replacement=&v.surface;
@@ -293,6 +300,137 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 			if (skin_variant_count==skin_variants.size()) return false;
 			skin_variants[skin_variant_count++]=std::move(v);
 		}
+		return found;
+	}
+	bool prepare_skinned_body_cut(game::XModel* source,std::span<const std::string_view> root_bones,unsigned& marker_bone)
+	{
+		static_assert(sizeof(game::GfxPackedVertex) == 32);
+		marker_bone=0;
+		if (!alive.load() || !skin_ready.load() || root_bones.empty() || !scheduler::is_executing(scheduler::pipeline::main)) return false;
+		game::XModel model{};
+		if (!read(source,0,model) || !model.numBones || model.numBones>255 || !model.boneNames ||
+			!model.numLods || model.numLods>6 || !model.parentList || !model.numRootBones) return false;
+		std::array<bool,256> members{};
+		int first_root=-1;
+		std::array<int,2> sh_bones{-1,-1}, el_bones{-1,-1};
+		for (unsigned i=0;i<model.numBones;++i)
+		{
+			game::scr_string_t id{}; if (!read(model.boneNames+i,0,id)) return false;
+			const char* bone=game::SL_ConvertToString(id);
+			if (!bone) continue;
+			const std::string_view bsv{bone};
+			if (bsv=="j_shoulder_le") sh_bones[0]=int(i);
+			else if (bsv=="j_shoulder_ri") sh_bones[1]=int(i);
+			else if (bsv=="j_elbow_le") el_bones[0]=int(i);
+			else if (bsv=="j_elbow_ri") el_bones[1]=int(i);
+			for (const auto target : root_bones)
+				if (target==bsv) { members[i]=true; if (first_root<0) first_root=int(i); }
+		}
+		if (first_root<0) return false;
+		for (unsigned i=model.numRootBones;i<model.numBones;++i)
+		{
+			const auto distance=model.parentList[i-model.numRootBones];
+			if (!distance || distance>i) return false;
+			members[i]=members[i] || members[i-distance];
+		}
+		// Build spatial deltoid-cap clip planes at 2.2" past j_shoulder_le/ri along the upper arm.
+		// Keeps the closed armpit & deltoid shoulder cap coaxially wrapping viewhands' open cuff,
+		// while cleanly removing the entire mid/lower bicep to prevent double overlapping sleeves.
+		std::array<spatial_bone_clip,2> arm_clips{};
+		size_t arm_clip_count{};
+		if (model.baseMat)
+		{
+			for (int side=0;side<2;++side)
+			{
+				if (sh_bones[side]<0 || el_bones[side]<0) continue;
+				game::DObjAnimMat sh_mat{}, el_mat{};
+				if (!read(model.baseMat+sh_bones[side],0,sh_mat) || !read(model.baseMat+el_bones[side],0,el_mat)) continue;
+				const float arm_dx=el_mat.trans[0]-sh_mat.trans[0];
+				const float arm_dy=el_mat.trans[1]-sh_mat.trans[1];
+				const float arm_dz=el_mat.trans[2]-sh_mat.trans[2];
+				const float len=std::sqrt(arm_dx*arm_dx+arm_dy*arm_dy+arm_dz*arm_dz);
+				if (len<2.f || !std::isfinite(len)) continue;
+				auto& clip=arm_clips[arm_clip_count];
+				clip.origin={sh_mat.trans[0],sh_mat.trans[1],sh_mat.trans[2]};
+				clip.dir={arm_dx/len,arm_dy/len,arm_dz/len};
+				clip.max_along=3.2f;
+				clip.members[sh_bones[side]]=true;
+				for (unsigned i=model.numRootBones;i<model.numBones;++i)
+				{
+					const auto distance=model.parentList[i-model.numRootBones];
+					clip.members[i]=clip.members[i] || clip.members[i-distance];
+				}
+				++arm_clip_count;
+			}
+		}
+		bool found=false;
+		for (unsigned lod=0;lod<static_cast<unsigned>(model.numLods);++lod)
+		{
+			const auto& info=model.lodInfo[lod];
+			if (!info.numsurfs || info.numsurfs>32 || !info.surfs) continue;
+			for (unsigned i=0;i<info.numsurfs;++i)
+			{
+				const auto* src=info.surfs+i; game::XSurface s{};
+				if (!read(src,0,s)) return false;
+				bool intersects=false;
+				for (unsigned b=0;b<model.numBones;++b)
+				{
+					if (!(static_cast<unsigned>(s.partBits[b/32])&(0x80000000u>>(b%32)))) continue;
+					if (members[b]) { intersects=true; break; }
+					for (size_t c=0;c<arm_clip_count;++c)
+						if (arm_clips[c].members[b]) { intersects=true; break; }
+					if (intersects) break;
+				}
+				if (!(s.flags&4) || !intersects) continue;
+				bool cached=false;
+				{
+					const std::lock_guard lock(variants_mutex);
+					for (size_t n=0;n<skin_variant_count;++n)
+						if (skin_variants[n]->source==src && skin_variants[n]->body_cut &&
+							skin_variants[n]->bone==unsigned(first_root) &&
+							!std::memcmp(&skin_variants[n]->original,&s,sizeof(s))) { cached=true; break; }
+					if (!cached && skin_variant_count==skin_variants.size()) return false;
+				}
+				if (cached) { found=true; continue; }
+				if ((s.flags&~7u) || s.subdivLevelCount || s.subdiv || s.blendShapesCount || !s.vertCount || !s.triCount ||
+					!s.blendVerts || !s.triIndices || !s.vb0 || !s.indexBuffer) continue;
+				size_t words{},vertices{};
+				for (size_t n=0;n<8;++n) { if (s.blendVertCounts[n]<0) { vertices=0; break; } words+=s.blendVertCounts[n]*(2*n+1); vertices+=s.blendVertCounts[n]; }
+				if (vertices!=s.vertCount || words>65535*15) continue;
+				std::vector<std::uint16_t> blends(words),indices(size_t(s.triCount)*3);
+				if (!utils::native_memory::read_bytes(blends.data(),s.blendVerts,blends.size()*2) ||
+					!utils::native_memory::read_bytes(indices.data(),s.triIndices,indices.size()*2)) continue;
+				std::vector<std::array<float,3>> positions;
+				if (arm_clip_count && s.verts0.packedVerts0)
+				{
+					std::vector<game::GfxPackedVertex> packed(s.vertCount);
+					if (utils::native_memory::read_bytes(packed.data(),s.verts0.packedVerts0,packed.size()*sizeof(game::GfxPackedVertex)))
+					{
+						positions.resize(s.vertCount);
+						for (unsigned v=0;v<s.vertCount;++v)
+							positions[v]={packed[v].xyz[0],packed[v].xyz[1],packed[v].xyz[2]};
+					}
+				}
+				auto part=partition_skin_permissive(s.blendVertCounts,blends,indices,s.vertCount,model.numBones,members,0.25f,
+					positions,{arm_clips.data(),arm_clip_count});
+				if (!part.valid || !part.removed) continue;
+				if (part.retained.empty()) part.retained={0,0,0};
+				auto v=std::make_unique<skin_variant>();
+				v->source=src; v->bone=unsigned(first_root); v->second_bone=256; v->subtree=true; v->body_cut=true;
+				v->original=v->surface=s; v->indices=std::move(part.retained);
+				Microsoft::WRL::ComPtr<ID3D11Device> device; s.vb0->GetDevice(&device);
+				if (!scene_models::create_surface_indices(device.Get(),s.indexBufferView,std::as_bytes(std::span(v->indices)),v->index_buffer,v->index_view)) continue;
+				v->vertex_buffer=s.vb0; v->vertex_view=s.vb0View; v->blend_buffer=s.blendVertsBuffer; v->blend_view=s.blendVertsView;
+				v->surface.triCount=static_cast<unsigned short>(v->indices.size()/3);
+				v->surface.triIndices=v->surface.triIndices2=reinterpret_cast<game::Face*>(v->indices.data());
+				v->surface.indexBuffer=v->index_buffer.Get(); v->surface.indexBufferView=v->index_view.Get();
+				const std::lock_guard lock(variants_mutex);
+				if (skin_variant_count==skin_variants.size()) return false;
+				skin_variants[skin_variant_count++]=std::move(v);
+				found=true;
+			}
+		}
+		if (found) marker_bone=unsigned(first_root);
 		return found;
 	}
 	bool ready(part_visibility mode) noexcept

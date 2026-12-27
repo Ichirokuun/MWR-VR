@@ -35,6 +35,8 @@ namespace vr::gameplay::weapons::underbarrel
 	inline state import_native(identity id,int loaded,int reserve)noexcept
 	{state s{id,1,loaded,reserve,0,loaded>0};return valid(s) ? s : state{};}
 	inline bool ready(const state& s)noexcept{return valid(s) && s.chamber && !s.open && !s.spent;}
+	// An M203 with no grenade left anywhere (tube, reserve, hand) has nothing to load, so its slide stays shut.
+	inline bool can_open(const state& s)noexcept{return s.id.type!=kind::m203 || s.open || total(s)>0;}
 	enum class observed_change { unchanged, reserve, credit, debit, invalid };
 	struct reconciliation
 	{
@@ -128,7 +130,7 @@ namespace vr::gameplay::weapons::underbarrel
 			n.chamber=true;
 			++n.loaded;n.held=0;n.loader=hand::none;break;
 		case operation::open:
-			if(s.id.type==kind::gp25 || s.open || s.held || (s.chamber && !q.unlock))return tx;
+			if(s.id.type==kind::gp25 || s.open || s.held || !can_open(s) || (s.chamber && !q.unlock))return tx;
 			tx.ejected=s.spent;n.spent=false;n.open=true;
 			if(s.chamber){n.chamber=false;--n.loaded;tx.spent=1;tx.ejected=true;}break;
 		case operation::extract_case:

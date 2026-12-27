@@ -129,4 +129,63 @@ namespace vr::openvr_vulkan
 			interop_->TransitionSurfaceLayout(surface_.Get(), &range_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layout_);
 		}
 	}
+
+	texture_pair::texture_pair(ID3D11Texture2D* const left, ID3D11Texture2D* const right,
+		const vr::EColorSpace color_space) noexcept
+		: interop_(guard.load(std::memory_order_acquire))
+	{
+		ID3D11Texture2D* const sources[2]{left, right};
+		if (!interop_ || !left || !right) return;
+		for (std::size_t i = 0; i < 2; ++i)
+		{
+			if (FAILED(sources[i]->QueryInterface(IID_PPV_ARGS(&surfaces_[i]))) || !surfaces_[i]) return;
+			VkImage image{};
+			VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+			if (FAILED(surfaces_[i]->GetVulkanImageInfo(&image, &layouts_[i], &info)) || !image) return;
+			ranges_[i] = {VK_IMAGE_ASPECT_COLOR_BIT, 0, info.mipLevels, 0, info.arrayLayers};
+			data_[i].m_nImage = reinterpret_cast<std::uint64_t>(image);
+			data_[i].m_pDevice = device;
+			data_[i].m_pPhysicalDevice = physical;
+			data_[i].m_pInstance = instance;
+			data_[i].m_pQueue = queue;
+			data_[i].m_nQueueFamilyIndex = queue_family;
+			data_[i].m_nWidth = info.extent.width;
+			data_[i].m_nHeight = info.extent.height;
+			data_[i].m_nFormat = static_cast<std::uint32_t>(info.format);
+			data_[i].m_nSampleCount = static_cast<std::uint32_t>(info.samples);
+			textures_[i] = {&data_[i], vr::TextureType_Vulkan, color_space};
+		}
+		{
+			const auto gpu = d3d11::acquire_gpu_queue_interop(d3d11::gpu_queue_client::openvr);
+			for (std::size_t i = 0; i < 2; ++i)
+			{
+				if (layouts_[i] != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+				{
+					interop_->TransitionSurfaceLayout(surfaces_[i].Get(), &ranges_[i], layouts_[i],
+						VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+					transitioned_[i] = true;
+				}
+			}
+			interop_->FlushRenderingCommands();
+		}
+		interop_->LockSubmissionQueue();
+		locked_ = true;
+	}
+
+	texture_pair::~texture_pair()
+	{
+		if (locked_) interop_->ReleaseSubmissionQueue();
+		if (transitioned_[0] || transitioned_[1])
+		{
+			const auto gpu = d3d11::acquire_gpu_queue_interop(d3d11::gpu_queue_client::openvr);
+			for (std::size_t i = 0; i < 2; ++i)
+			{
+				if (transitioned_[i])
+				{
+					interop_->TransitionSurfaceLayout(surfaces_[i].Get(), &ranges_[i],
+						VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, layouts_[i]);
+				}
+			}
+		}
+	}
 }

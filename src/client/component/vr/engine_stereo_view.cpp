@@ -5,6 +5,7 @@
 #include "stabilization.hpp"
 #include "placement_compensation.hpp"
 #include "native_aa_sample.hpp"
+#include "dlss_inputs.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -221,7 +222,13 @@ namespace vr::engine_stereo_view
 			output.publication = config.publication;
 			output.output_eye = config.output_eye;
 			output.view_eye = config.view_eye;
-			const auto jitter=native_post_aa::sample_jitter({read_float(natural,0x160),read_float(natural,0x164)},config.pair_id);
+			auto jitter=native_post_aa::sample_jitter({read_float(natural,0x160),read_float(natural,0x164)},config.pair_id);
+			// DLSS replaces the engine's two-phase T2x pattern with a Halton(2,3) sequence.
+			if(dlss_inputs::wanted())
+			{
+				float x{},y{};
+				if(dlss_inputs::engine_jitter(config.pair_id,read_float(natural,0x160),read_float(natural,0x164),x,y))jitter={x,y};
+			}
 			write_float(output.bytes,0x160,jitter[0]);write_float(output.bytes,0x164,jitter[1]);
 
 			// H2 viewaxis[1] points left. Eye 0 therefore moves along the positive

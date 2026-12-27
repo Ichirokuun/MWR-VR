@@ -23,6 +23,7 @@ namespace vr::native_render_session
 	{
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> color;
 		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> color_view;
+		Microsoft::WRL::ComPtr<ID3D11RenderTargetView> raw_copy_view;
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> depth;
 		Microsoft::WRL::ComPtr<ID3D11DepthStencilView> depth_view;
 		std::uint32_t width{};

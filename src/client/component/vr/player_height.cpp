@@ -114,31 +114,36 @@ namespace vr::player_height
 			}
 			last_arms += std::format("; shoulders {:.2f} m below the eyes, half width {:.2f} m, {}", pose.drop, half_width, result);
 		}
-		bool commit_measurement(float eye,const tpose_sample& pose)
+		bool commit_measurement(std::optional<float> eye,const tpose_sample& pose)
 		{
-			const auto cm=measured_cm(eye);
+			bool used_span{};
+			const auto cm=resolve_height_cm(eye,pose.span,&used_span);
 			if(!cm)return false;
-			++measurements;last_eye_meters=eye;last_measured_cm=*cm;
+			++measurements;
+			last_eye_meters=eye.value_or(NAN);
+			last_measured_cm=*cm;
 			command::execute(std::format("set {} {}",settings::player_height.name,int(*cm)),true);
 			apply_arms(pose,*cm);
 			if(measured)command::execute(std::format("set vr_heightMeasured {}",measurements.load()),true);
 			apply();pulse(true);
 			command::execute("writeconfig config.cfg",true);
-			console::info("[VR height] measured %.0f cm (eye %.2f m above the floor); %s\n",*cm,eye,last_arms.c_str());
+			if (used_span)
+			{
+				const auto floor_cm = eye ? measured_cm(*eye) : std::nullopt;
+				console::info("[VR height] measured %.0f cm from T-pose arm span %.2f m (floor eye %.2f m -> %.0f cm mismatched/unavailable); %s\n",
+					*cm, pose.span, eye.value_or(0.f), floor_cm.value_or(0.f), last_arms.c_str());
+			}
+			else
+			{
+				console::info("[VR height] measured %.0f cm (eye %.2f m above the floor, span %.2f m); %s\n",
+					*cm, eye.value_or(0.f), pose.span, last_arms.c_str());
+			}
 			return true;
 		}
 		bool measure()
 		{
 			const auto frame = controller_input::latest();
 			const auto eye = floor_height();
-			const auto cm = eye ? measured_cm(*eye) : std::nullopt;
-			if (!cm)
-			{
-				++rejected;pulse(false);
-				console::info(eye ? "[VR height] measurement rejected: eye %.2f m above the floor (stand upright)\n"
-					: "[VR height] measurement unavailable: the VR runtime reports no floor height\n", eye.value_or(0.f));
-				return false;
-			}
 			const auto pose = tpose(frame);
 			if (!pose)
 			{
@@ -146,7 +151,15 @@ namespace vr::player_height
 				console::info("[VR height] %s (hold both arms straight out to the sides)\n", last_arms.c_str());
 				return false;
 			}
-			return commit_measurement(*eye,*pose);
+			const auto cm = resolve_height_cm(eye, pose->span);
+			if (!cm)
+			{
+				++rejected;pulse(false);
+				console::info(eye ? "[VR height] measurement rejected: eye %.2f m above the floor (stand upright)\n"
+					: "[VR height] measurement unavailable: the VR runtime reports no floor height\n", eye.value_or(0.f));
+				return false;
+			}
+			return commit_measurement(eye,*pose);
 		}
 		// Armed by the menu button or a 3 s X hold: stand in a T-pose and pull
 		// both triggers. Both must be released first, so the press that armed
@@ -182,14 +195,15 @@ namespace vr::player_height
 			const auto pose=tpose(frame);
 			auto admission=measurement::state::holding;
 			if(!controller_input::interaction_ready(frame.grip[0]) || !controller_input::interaction_ready(frame.grip[1]))admission=measurement::state::tracking;
-			else if(!eye || !measured_cm(*eye))admission=measurement::state::floor;
 			else if(!pose)admission=measurement::state::pose;
+			else if(!resolve_height_cm(eye,pose->span))admission=measurement::state::floor;
 			const auto state=capture.update(left.down,right.down,admission,
 				{eye.value_or(0.f),pose ? pose->span:0.f,pose ? pose->drop:0.f},elapsed);
 			if(state==measurement::state::complete)
 			{
 				const auto value=capture.average();
-				if(commit_measurement(value.eye,{value.span,value.drop}))armed=false;
+				const auto avg_eye = value.eye > 0.f ? std::optional<float>{value.eye} : std::nullopt;
+				if(commit_measurement(avg_eye,{value.span,value.drop}))armed=false;
 			}
 			publish(state);
 		}

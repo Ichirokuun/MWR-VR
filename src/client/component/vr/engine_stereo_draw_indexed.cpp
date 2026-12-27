@@ -59,10 +59,23 @@ namespace vr::engine_stereo_draw_indexed
 		std::atomic_bool device_invalidated_during_transaction{};
 		std::atomic<draw_observer> persistent_draw_observer{};
 		std::atomic<draw_copy_observer> copy_observer{};
+		// Bitmask gating the slow path in draw_stub; 0 during normal 3D scene draws.
+		constexpr std::uint32_t slow_execution_bit = 1u << 0;
+		constexpr std::uint32_t slow_persistent_observer_bit = 1u << 1;
+		constexpr std::uint32_t slow_copy_active_bit = 1u << 2;
+		constexpr std::uint32_t slow_transaction_bit = 1u << 3;
+		constexpr std::uint32_t slow_replay_bit = 1u << 4;
+		std::atomic_uint32_t draw_slow_mask{};
 		report published_report{};
 		thread_local transaction* active_transaction{};
 		thread_local replay_counter* active_replay{};
 		thread_local bool inside_draw{};
+
+		void set_slow_bit(const std::uint32_t bit, const bool active) noexcept
+		{
+			if (active) draw_slow_mask.fetch_or(bit, std::memory_order_release);
+			else draw_slow_mask.fetch_and(~bit, std::memory_order_release);
+		}
 
 		[[nodiscard]] bool is_terminal(const gate_state state) noexcept
 		{
@@ -262,13 +275,11 @@ namespace vr::engine_stereo_draw_indexed
 			hash_bytes(active.draw_shape_hash, &index_count, sizeof(index_count));
 		}
 
-		template<std::size_t Index>
-		void __stdcall draw_stub(ID3D11DeviceContext* const context,
-			const UINT index_count, const UINT start_index_location,
-			const INT base_vertex_location)
+		__declspec(noinline) void draw_stub_slow(const draw_fn original,
+			ID3D11DeviceContext* const context, const UINT index_count,
+			const UINT start_index_location, const INT base_vertex_location,
+			const std::uintptr_t caller)
 		{
-			const auto original = draw_hooks[Index].original.load(std::memory_order_acquire);
-			if (original == nullptr) return;
 			if (inside_draw)
 			{
 				// Preserve nested native draws and target forwarding, but do not
@@ -280,7 +291,6 @@ namespace vr::engine_stereo_draw_indexed
 			inside_draw = true;
 			const auto exit = gsl::finally([] { inside_draw = false; });
 			region_capture::draw_indexed(index_count);
-			const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
 			engine_stereo_execution::invocation_scope execution_scope{};
 			engine_stereo_execution::begin_draw_indexed(execution_scope, context,
 				index_count, start_index_location, base_vertex_location, caller);
@@ -291,7 +301,8 @@ namespace vr::engine_stereo_draw_indexed
 			}
 			original(context, index_count, start_index_location, base_vertex_location);
 			engine_stereo_execution::end_draw_indexed(execution_scope);
-			if (live_installed.load(std::memory_order_acquire) &&
+			if ((draw_slow_mask.load(std::memory_order_relaxed) & slow_copy_active_bit) != 0 &&
+				live_installed.load(std::memory_order_acquire) &&
 				reinterpret_cast<std::uintptr_t>(context) == live_context.load(std::memory_order_acquire))
 			{
 				if (const auto copy = copy_observer.load(std::memory_order_acquire))
@@ -312,6 +323,23 @@ namespace vr::engine_stereo_draw_indexed
 			}
 		}
 
+		template<std::size_t Index>
+		void __stdcall draw_stub(ID3D11DeviceContext* const context,
+			const UINT index_count, const UINT start_index_location,
+			const INT base_vertex_location)
+		{
+			const auto original = draw_hooks[Index].original.load(std::memory_order_relaxed);
+			if (original == nullptr) return;
+			if (draw_slow_mask.load(std::memory_order_relaxed) == 0 &&
+				!region_capture::counts.active) [[likely]]
+			{
+				original(context, index_count, start_index_location, base_vertex_location);
+				return;
+			}
+			draw_stub_slow(original, context, index_count, start_index_location,
+				base_vertex_location, reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
+		}
+
 		template<std::size_t... Indices>
 		constexpr auto make_draw_stubs(std::index_sequence<Indices...>) noexcept
 		{
@@ -323,11 +351,22 @@ namespace vr::engine_stereo_draw_indexed
 	void set_draw_observer(const draw_observer observer) noexcept
 	{
 		persistent_draw_observer.store(observer, std::memory_order_release);
+		set_slow_bit(slow_persistent_observer_bit, observer != nullptr);
 	}
 
 	void set_draw_copy_observer(const draw_copy_observer observer) noexcept
 	{
 		copy_observer.store(observer, std::memory_order_release);
+	}
+
+	void set_draw_copy_active(const bool active) noexcept
+	{
+		set_slow_bit(slow_copy_active_bit, active);
+	}
+
+	void set_execution_observation_active(const bool active) noexcept
+	{
+		set_slow_bit(slow_execution_bit, active);
 	}
 
 	bool install(ID3D11DeviceContext* const context,
@@ -505,6 +544,7 @@ namespace vr::engine_stereo_draw_indexed
 			std::memory_order_release);
 		latest_record.store(record, std::memory_order_release);
 		active_transaction = &output;
+		set_slow_bit(slow_transaction_bit, true);
 		return true;
 	}
 
@@ -564,7 +604,11 @@ namespace vr::engine_stereo_draw_indexed
 			completions.fetch_add(1, std::memory_order_relaxed);
 			current_state.store(gate_state::complete, std::memory_order_release);
 		}
-		if (active_transaction == &active) active_transaction = nullptr;
+		if (active_transaction == &active)
+		{
+			active_transaction = nullptr;
+			set_slow_bit(slow_transaction_bit, false);
+		}
 		clear_transaction(active);
 	}
 
@@ -583,6 +627,7 @@ namespace vr::engine_stereo_draw_indexed
 		output.expected_context = reinterpret_cast<std::uintptr_t>(context);
 		output.thread_id = GetCurrentThreadId();
 		active_replay = &output;
+		set_slow_bit(slow_replay_bit, true);
 		return true;
 	}
 
@@ -590,6 +635,7 @@ namespace vr::engine_stereo_draw_indexed
 	{
 		if (!active.active || active_replay != &active) return false;
 		active_replay = nullptr;
+		set_slow_bit(slow_replay_bit, false);
 		active.active = false;
 		return active.draw_calls != 0 && active.context_mismatches == 0 &&
 			active.thread_mismatches == 0 && active.invalid_arguments == 0 &&

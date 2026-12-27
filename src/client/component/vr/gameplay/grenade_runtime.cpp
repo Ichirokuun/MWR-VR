@@ -13,6 +13,7 @@
 #include "chest_equipment.hpp"
 #include "native_scripted_control.hpp"
 #include "weapon_feedback.hpp"
+#include "tutorial_notify.hpp"
 #include "native_weapon_sound.hpp"
 #include "hands/attachment_pose.hpp"
 #include "hand_interaction/runtime.hpp"
@@ -49,7 +50,7 @@ namespace vr::gameplay::grenades
 			state value;anchor root{};vec pull_start{},pull_delta{},velocity{};
 			int grasp_started{},pin_started{};clock::time_point grasp_at{},pin_at{};quat pull_rotation{0,0,0,1};
 			release_motion motion;std::uint64_t button_generation{},button_presses{},motion_continuity{};
-			throwback::candidate source{};
+			throwback::candidate source{};bool mouth{},trigger_was_down{};float mouth_distance{-1};vec mouth_pull{};
 		};
 		struct pin_debris {bool active{};kind type{};anchor root{};vec velocity{};int started{};std::uint64_t reference{};unsigned mask{};};
 		struct sound_event {std::uint32_t weapon{};bool release{};vec origin{};std::uint64_t reference{},epoch{},at{};};
@@ -288,7 +289,11 @@ namespace vr::gameplay::grenades
 			if(!item.value.spent && !native::available(item.value.weapon)){item.value.stow();item.motion.reset();reason="unpaid throwable no longer in native inventory";return;}
 			const int owner=item.source && time>=item.value.deadline?throwback::expired_owner(item.source):-1;
 			if(native::launch(item.value.weapon,item.root.position,item.velocity,item.value.fuse_at(time),item.value.spent,owner))
-			{queue_sound(item,true);item.value.stow();item.motion.reset();++throws;reason="native grenade released";}
+			{
+				if(item.value.type==kind::frag)tutorial_notify::signal_frag();
+				else tutorial_notify::signal_flash();
+				queue_sound(item,true);item.value.stow();item.motion.reset();++throws;reason="native grenade released";
+			}
 			else{++failed;reason="native grenade spawn rejected; committed grenade retained";}
 		}
 		void retire()
@@ -501,7 +506,7 @@ namespace vr::gameplay::grenades
 			const auto next=vr::hand(1-unsigned(s.holder));const auto handoff_target=target(i,2);
 			if(hi::granted(next,hi::domain::grenade,target(i).object,hi::button::grip,hi::role::control) && s.handoff(next))
 			{
-				hi::completed(next,handoff_target);item.motion.reset();item.pull_delta={};item.grasp_started=now;item.grasp_at=f.input.sampled_at;
+				hi::completed(next,handoff_target);item.motion.reset();item.pull_delta={};item.mouth=false;item.grasp_started=now;item.grasp_at=f.input.sampled_at;
 				item.button_generation=f.input.secondary[unsigned(next)].generation;item.button_presses=f.input.secondary[unsigned(next)].presses;
 				++handoffs;weapons::feedback::carry_confirmation(next,f.input);
 			}
@@ -561,6 +566,44 @@ namespace vr::gameplay::grenades
 					}
 				}
 			}
+			// Teeth pull: grenade pin at the mouth, holder trigger down, then pull the grenade away along the pin axis.
+			if(s.stage==phase::safe && behaviors[unsigned(s.type)].pin_gesture && !vr::valid_hand(s.puller) && pub.assets[unsigned(s.type)])
+			{
+				const auto& trig=f.input.trigger[h];const bool down=trig.active && trig.down;
+				const float u=f.body.units_per_meter;
+				const auto mouth=sub(add(f.body.head_position,scale(f.body.head_yaw_axis[0],mouth_forward_meters*u)),vec{0,0,mouth_down_meters*u});
+				const bool tracked_ok=(f.valid_hands&(1u<<h))!=0 && s.reference==f.input.reference_generation;
+				item.mouth_distance=length(sub(compose(item.root,{pub.assets[unsigned(s.type)]->pin,{0,0,0,1}}).position,mouth))/u;
+				if(item.mouth && (!tracked_ok || !down)){item.mouth=false;item.pull_delta={};}
+				else if(!item.mouth && tracked_ok && down && !item.trigger_was_down &&
+					length(sub(compose(item.root,{pub.assets[unsigned(s.type)]->pin,{0,0,0,1}}).position,mouth))<=pin_acquire_meters*u)
+				{item.mouth=true;item.pin_started=now;item.pull_start=compose(inverse(item.root),{mouth,{0,0,0,1}}).position;item.pull_delta={};}
+				else if(item.mouth)
+				{
+					const auto d=sub(compose(inverse(item.root),{mouth,{0,0,0,1}}).position,item.pull_start);
+					const float len=length(d)/u;item.mouth_pull=scale(d,1.f/u);
+					if(len>.5f){item.mouth=false;item.pull_delta={};}
+					else
+					{
+						// Pulling must follow the pin axis (+Y); sideways motion cannot arm.
+						const float travel=(d[1]>0 && d[1]>=.6f*length(d))?std::min(len,pin_stroke_meters):0;
+						item.pull_delta={0,travel*u,0};
+						if(travel>=pin_stroke_meters-.0001f && s.pull_pin(native::debit(s.weapon)))
+						{
+							++pins;item.mouth=false;queue_sound(item,false);
+							auto root=item.root;root.position=transform_point(root,item.pull_delta);
+							const auto speed=std::max(.05f,(now-item.pin_started)*.001f);
+							auto velocity=rotate(root.rotation,scale(item.pull_delta,root.scale/speed));const float length_=length(velocity),limit=u*2;
+							if(length_>limit)velocity=scale(velocity,limit/length_);
+							const auto mask=pub.assets[unsigned(s.type)]->pin_mask;
+							debris[i]={mask!=0,s.type,root,velocity,now,s.reference,mask};
+							item.pull_delta={};weapons::feedback::carry_confirmation(s.holder,f.input);reason="pin pulled with teeth; release to throw";
+						}
+					}
+				}
+				item.trigger_was_down=down;
+			}
+			else if(item.mouth){item.mouth=false;item.pull_delta={};}
 			const auto& button=f.input.secondary[h];
 			const bool pressed=button.active && button.generation==item.button_generation && button.presses>item.button_presses;
 			item.button_generation=button.generation;item.button_presses=button.presses;
@@ -663,7 +706,7 @@ namespace vr::gameplay::grenades
 				{const std::lock_guard lock(mutex);for(unsigned k=0;k<kind_count;++k)out<<"model="<<authored::profiles[k].model<<" ready="<<bool(published.assets[k])<<" why="<<(model_reasons[k].load()?model_reasons[k].load():"-")<<'\n';}
 				out<<"throwback_ready="<<throwback::ready()<<" throwback_takes="<<throwback_takes<<" throwback_rejected="<<throwback_rejected<<'\n';
 				const auto candidate=throwback::query();out<<"throwback_candidate="<<candidate.entity.entity<<" weapon="<<candidate.grenade.weapon<<" deadline="<<candidate.deadline<<'\n';
-				for(unsigned i=0;i<held_count;++i){const auto& s=items[i].value;out<<"slot="<<i<<" weapon="<<s.weapon<<" phase="<<unsigned(s.stage)<<" hand="<<int(s.holder)<<" puller="<<int(s.puller)<<" spent="<<s.spent<<" fuse="<<s.fuse_ms<<" deadline="<<s.deadline<<" throwback_entity="<<items[i].source.entity.entity<<'\n';}
+				for(unsigned i=0;i<held_count;++i){const auto& s=items[i].value;out<<"slot="<<i<<" weapon="<<s.weapon<<" phase="<<unsigned(s.stage)<<" hand="<<int(s.holder)<<" mouth="<<items[i].mouth<<" mouth_dist_m="<<items[i].mouth_distance<<" pull_local="<<items[i].mouth_pull[0]<<","<<items[i].mouth_pull[1]<<","<<items[i].mouth_pull[2]<<" puller="<<int(s.puller)<<" spent="<<s.spent<<" fuse="<<s.fuse_ms<<" deadline="<<s.deadline<<" throwback_entity="<<items[i].source.entity.entity<<'\n';}
 				const auto native=native::launch_status();
 				out<<"throw_gain="<<throw_gain->current.value<<" football_gain="<<football_gain->current.value<<" last_raw_mps="<<last_raw_speed<<" last_scaled_mps="<<last_throw_speed
 					<<" native_attempts="<<native.attempts<<" native_spawns="<<native.spawned<<" actor_clearances="<<native.actor_clearances<<" world_clearances="<<native.world_clearances

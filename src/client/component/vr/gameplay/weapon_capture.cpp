@@ -263,6 +263,20 @@ namespace vr::gameplay::weapon_capture
 				snapshot_requested = true;
 				console::info("[VR capture] assembly snapshot requested (next solved viewmodel frame)\n");
 			});
+			// MWR port diagnostic: kill the player to test the death camera and quote
+			// (the h2-mod "kill" cheat is not ported).
+			command::add("vr_debug_kill", []
+			{
+				scheduler::once([]
+				{
+					try
+					{
+						scripting::entity{game::scr_entref_t{0, 0}}.call("kill");
+						console::info("[VR capture] debug kill sent\n");
+					}
+					catch (...) { console::error("[VR capture] debug kill failed\n"); }
+				}, scheduler::pipeline::server);
+			});
 			// MWR port diagnostic: compare the server and predicted player states
 			// used by scripted-control admission (weapon flags, entity flags, life).
 			command::add("vr_capture_ps", []

@@ -262,9 +262,17 @@ int main()
 		check(u::choose_grip(empty,0,.02f,.03f,{0,1},.10f)==u::contact_role::firing,"clear inward firing intent in the overlap still beats ordinary support");
 		check(u::support_intent(.2f,{.4f,.9f}) && !u::support_intent(.02f,{.4f,.9f}),"clear firing exclusion is local to its own contact volume");
 		check(!u::support_intent(1,{.1f,0}) && u::support_intent(1,{.3f,.6f}) && u::support_facing({-.3f,0},true),"M203 keeps directional acquisition but ordinary positional support retention");
+		check(u::support_intent(.2f,{0,1}) && !u::support_intent(.08f,{0,1}) && !u::support_intent(.05f,{0,1}) && !u::support_intent(.2f,{0,.1f}),
+			"upright gunstock palm acquires M203 support only outside the firing contact release radius");
 		check(!u::support_facing({-.3f,-.4f},true,u::kind::shotgun),"M203 support adjustment preserves the separate shotgun policy");
 		check(!u::support_facing({},true) && !u::support_facing({NAN,0},true) && !u::support_facing({0,INFINITY},true),"invalid tracking orientation still fails closed");
 		const auto opened=u::plan(empty,{u::operation::open,id,empty.revision,vr::hand::right,vr::hand::left});check(bool(opened),"empty closed action immediately permits opening");
+		{
+			const auto exhausted=u::import_native(id,0,0);
+			const auto refused=u::plan(exhausted,{u::operation::open,id,exhausted.revision,vr::hand::right,vr::hand::left});
+			check(u::valid(exhausted) && !u::can_open(exhausted) && !refused,"an M203 with no grenade anywhere refuses to open");
+			check(u::can_open(empty) && u::can_open(opened.next),"an M203 with reserve or an already open slide is not blocked");
+		}
 		check(u::choose_grip(opened.next,u::authored::m203_stroke,.01f,1,{0,1})==u::contact_role::firing && !u::ready(opened.next),"open M203 permits firing-position grasp but refuses emission");
 		check(u::choose_grip(opened.next,u::authored::m203_stroke,1,.01f,{.55f,.7f})==u::contact_role::action,"open sliding barrel can be regrasped from its side");
 		const auto closed=u::plan(opened.next,{u::operation::close,id,opened.next.revision,vr::hand::right,vr::hand::left});check(bool(closed),"empty M203 closes");
@@ -285,8 +293,12 @@ int main()
 			const float angle=degrees*.0174532925199433f;
 			const vr::gameplay::hands::quat rotation{std::sin(angle*.5f),0,0,std::cos(angle*.5f)};
 			const auto scores=u::controller_facing(rotation,hand);
-			check((u::choose_grip(loaded,0,1,.09f,scores,.10f)==u::contact_role::support)==(scores.support>=.258819f),
+			// Far from the firing contact, an upright (inward) gunstock palm also supports.
+			check((u::choose_grip(loaded,0,1,.09f,scores,.10f)==u::contact_role::support)==(scores.support>=.258819f || scores.firing>=.258819f),
 				"both hands use the same broad support angle across the full wrist-roll range");
+			// Inside the firing contact the old palm-up rule still separates support from firing.
+			check(u::choose_grip(loaded,0,.02f,.09f,scores,.10f)!=u::contact_role::support || scores.support>=.258819f,
+				"inside the M203 firing contact only an upward palm takes support");
 			check(u::support_facing(scores,true) && u::retained_support_span(rest,span+.20f,span+.19f,.22f,tolerance.step),
 				"held M203 support tolerates full wrist roll inside the host foregrip breakaway region");
 			check(!u::retained_support_span(rest,span+.23f,span+.22f,.22f,tolerance.step),

@@ -1,5 +1,6 @@
 #include <std_include.hpp>
 #include "special_equipment_runtime.hpp"
+#include "body_item_display.hpp"
 #include "native_claymore.hpp"
 #include "native_ammunition.hpp"
 #include "claymore_profile.hpp"
@@ -129,7 +130,15 @@ namespace vr::gameplay::equipment::special
 			else if(sequences::chest_equipment_visible() && s.selected.quantity>0 && !weapons::carry::abdominal_active(s.selected.slot.weapon))
 			{
 				head_pose_bridge::spatial_frame body;if(!head_pose_bridge::get_spatial_frame(body) || body.generation!=s.reference)return;
-				auto at=abdominal_display(body,s.selected.designator);at.position=sub(at.position,rotate(at.rotation,s.assets->center));draw(s.assets->world,at,0);
+				auto at=abdominal_display(body,s.selected.designator);
+				const auto slot_frame=head_pose_bridge::body_slots_frame(body);
+				body_item_display::publish_slot(body_item_display::slot_id::abdomen,body_item_display::icon_kind::claymore,
+					at.position,slot_frame.head_yaw_axis[1],slot_frame.units_per_meter);
+				if(body_item_display::show_real_items())
+				{
+					at.position=sub(at.position,rotate(at.rotation,s.assets->center));
+					draw(s.assets->world,at,0);
+				}
 			}
 			if(s.grip.preview && s.preview.valid && s.assets->preview)draw(s.assets->preview->model(),s.preview.pose,2);
 		}
@@ -138,7 +147,7 @@ namespace vr::gameplay::equipment::special
 			using result=scene_models::placement_result;std::uintptr_t handle{};
 			if(!utils::native_memory::read_bytes(&handle,static_cast<const std::byte*>(entry)+0x68,8))return result::unchanged;
 			unsigned index=3;for(unsigned i=0;i<3;++i)if(handle==reinterpret_cast<std::uintptr_t>(&lighting[i]))index=i;if(index==3)return result::unchanged;
-			if(index==0 && !sequences::chest_equipment_visible())return result::omit;
+			if(index==0 && (!sequences::chest_equipment_visible() || !body_item_display::show_real_items()))return result::omit;
 			snapshot s,now;{const std::lock_guard lock(mutex);s=submitted;now=published;}
 			if(!s.assets || !fresh(now.at) || s.reference!=now.reference || s.grip.revision!=now.grip.revision)return result::omit;
 			if(index==2)return now.grip.preview && now.preview.valid?result::retain:result::omit;

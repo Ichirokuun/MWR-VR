@@ -82,6 +82,21 @@ namespace vr::gameplay::weapon_render_pose
 			solved_[solve_cursor_++ % solved_.size()] = pose;
 			return true;
 		}
+		// MWR: no engine skin/submission binding. The newest solved pose of this gun.
+		bool latest(weapons::weapon_identity weapon, snapshot& output) const noexcept
+		{
+			for (std::size_t n = 0; n < solved_.size(); ++n)
+			{
+				const auto& pose = solved_[(solve_cursor_ - 1 - n) % solved_.size()];
+				if (!pose.object || (weapon.weapon && pose.muzzle.owner.id() != weapon)) continue;
+				output = {};
+				output.muzzle = pose.muzzle; output.committed_at = pose.committed_at;
+				output.object = pose.object; output.matrices = pose.matrices; output.epoch = pose.epoch;
+				output.control_grip = pose.control_grip;
+				return true;
+			}
+			return false;
+		}
 		bool find(std::uintptr_t object, std::uintptr_t matrices, std::uint32_t epoch, solved_pose& output) const noexcept
 		{
 			for (std::size_t n = 0; n < solved_.size(); ++n)

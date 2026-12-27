@@ -21,7 +21,7 @@ namespace vr::engine_stereo_dynamic_arena
 		struct range_validation
 		{
 			struct region { std::uintptr_t begin{}, end{}; bool writable{}; };
-			std::array<region, 4> regions{};
+			std::array<region, 16> regions{};
 			std::size_t count{};
 
 			std::uintptr_t checked_end(std::uintptr_t address, bool writable) const noexcept
@@ -32,6 +32,13 @@ namespace vr::engine_stereo_dynamic_arena
 				return 0;
 			}
 		};
+		thread_local bool pair_validation_active{};
+		thread_local range_validation pair_validation{};
+
+		[[nodiscard]] range_validation& active_validation(range_validation& fallback) noexcept
+		{
+			return pair_validation_active ? pair_validation : fallback;
+		}
 
 		// Query only the pages we actually touch. VirtualQuery also discovers the
 		// end of an entire equal-protection region (large native image arenas are
@@ -361,8 +368,8 @@ namespace vr::engine_stereo_dynamic_arena
 	bool capture_frontend_data(const std::uintptr_t frontend_data,
 		index_base_snapshot& output, failure& error) noexcept
 	{
-		range_validation validation;
-		return capture_data(frontend_data, output, error, validation);
+		range_validation local;
+		return capture_data(frontend_data, output, error, active_validation(local));
 	}
 
 	namespace
@@ -396,8 +403,8 @@ namespace vr::engine_stereo_dynamic_arena
 	bool capture_backend(void* const backend_state, index_base_snapshot& output,
 		failure& error) noexcept
 	{
-		range_validation validation;
-		return capture_backend_checked(backend_state, output, error, validation);
+		range_validation local;
+		return capture_backend_checked(backend_state, output, error, active_validation(local));
 	}
 
 	bool validate_backend(void* const backend_state,
@@ -422,7 +429,8 @@ namespace vr::engine_stereo_dynamic_arena
 	bool replace(const index_base_snapshot& desired,
 		index_base_snapshot& displaced, failure& error) noexcept
 	{
-		range_validation validation;
+		range_validation local;
+		auto& validation = active_validation(local);
 		displaced = {};
 		if (!desired.valid ||
 			!capture_data(desired.data_identity, displaced, error, validation)) return false;
@@ -445,7 +453,8 @@ namespace vr::engine_stereo_dynamic_arena
 		const index_base_snapshot& desired, index_base_snapshot& displaced,
 		failure& error) noexcept
 	{
-		range_validation validation;
+		range_validation local;
+		auto& validation = active_validation(local);
 		displaced = {};
 		if (!desired.valid ||
 			!capture_backend_checked(backend_state, displaced, error, validation)) return false;
@@ -472,8 +481,20 @@ namespace vr::engine_stereo_dynamic_arena
 
 	bool restore(const index_base_snapshot& saved, failure& error) noexcept
 	{
-		range_validation validation;
-		return write_snapshot(saved, error, validation);
+		range_validation local;
+		return write_snapshot(saved, error, active_validation(local));
+	}
+
+	void begin_pair_validation() noexcept
+	{
+		pair_validation = {};
+		pair_validation_active = true;
+	}
+
+	void end_pair_validation() noexcept
+	{
+		pair_validation_active = false;
+		pair_validation = {};
 	}
 
 #ifdef H2VR_DYNAMIC_ARENA_TESTING

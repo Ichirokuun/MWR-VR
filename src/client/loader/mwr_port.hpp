@@ -35,6 +35,7 @@ namespace mwr_port
 		"vr",
 		"vr::engine_stereo_renderer",
 		"vr::engine_stereo_tessellation", // Shared terrain tessellation constants use frontend union (MWR 0x14007A4A0).
+		"vr::dlss_inputs", // DLSS scene input capture and probe (MWR targets 4/64).
 		"vr::native_post_aa", // Per-eye SMAA T2x/Filmic history readers (MWR 0x140072E25/0x140073090).
 		"vr::shader_preload", // Lock native shader warmup off, including hardware optimization and LUI/config writes.
 		// Phase 3: VR menu panels and native HUD capture
@@ -93,6 +94,8 @@ namespace mwr_port
 		"vr::gameplay::cheats::launcher", // vr_cheatHealth/Notarget/Ammo (entity flags, player_sustainAmmo, ps+0x2cc).
 		"vr::recording_frame", // vr_recordingMode/Dim: desktop recording angle framed in both eyes.
 		"vr::gameplay::ammo_counter", // Held gun's loaded/reserve count above its wrist.
+		"vr::gameplay::weapon_hud::source_component", // Native weapon ammo UI sources (always-show-ammo option); WeaponDef +0x640/+0xaf0.
+		"vr::gameplay::weapon_hud", // Native weapon ammo UI captured and drawn at the gun (always-show-ammo option).
 		"vr::stereo_postfx", // Camera motion blur off in stereo (per-eye reprojection smears a rectangle).
 		"vr::half_rate", // Optional game cap at half headset refresh; runtime reprojection fills the rest.
 		"vr::player_height", // vr_playerHeight: body slots / physical stance scale; 3 s menu hold measures it.
@@ -106,6 +109,7 @@ namespace mwr_port
 		"vr::gameplay::fixed_sniper", // sniperescape Barrett: hand-drag/stick aim, flat native scope view.
 		"vr::gameplay::barrett_gun", // sniperescape Barrett held as a VR rifle (physical scope); replaces fixed_sniper there.
 		"vr::gameplay::turret_hands", // Mounted turrets (village_defend minigun): VR hands held on the rear grips.
+		"vr::gameplay::full_body", // Full-body IK player torso and legs (vr_fullBody).
 		"vr::gameplay::weapon_laser", // Weapon lasers (NVG IR) from the VR muzzle; native beam 0x140159560 replaced.
 		"vr::gameplay::weapons::underbarrel", // M203 (MWR viewmodel j_m203_slide/j_grenade): grip, slide, load, fire (FireWeapon launcher 0x1402F3B10).
 		"vr::gameplay::weapons::underbarrel::round_presentation::presenter_component",

@@ -53,6 +53,7 @@ namespace scene_models
 		}
 		utils::startup_callbacks<placement_callback> placement_consumers;
 		utils::startup_callbacks<visibility_callback> visibility_consumers;
+		utils::startup_callbacks<visibility_callback> shadow_only_consumers;
 		utils::startup_callbacks<rigid_visibility_callback> rigid_visibility_consumers;
 		std::atomic_uint64_t visibility_selected{},visibility_admitted{},visibility_recovered{},visibility_failed{};
 		std::atomic_uint64_t rigid_selected{},rigid_admitted{},rigid_recovered{},rigid_failed{},rigid_repacked{};
@@ -102,6 +103,25 @@ namespace scene_models
 					[](void* record){utils::hook::invoke<void>(0x140571320,record);});
 				visibility_selected+=result.selected;visibility_admitted+=result.admitted;
 				visibility_recovered+=result.recovered;visibility_failed+=result.failed;
+			}
+			if(command && !shadow_only_consumers.empty())
+			{
+				unsigned begin{},end{};
+				std::memcpy(&begin,static_cast<const std::byte*>(command)+0xc,4);
+				std::memcpy(&end,static_cast<const std::byte*>(command)+0x10,4);
+				if(begin<=end && end<=dobj_visibility::capacity)
+				{
+					auto* records=reinterpret_cast<const std::byte*>(0x151C55978);
+					auto* primary_vis=reinterpret_cast<std::uint8_t*>(0x151C6B978);
+					for(unsigned i=begin;i<end;++i)
+					{
+						const void* object{};
+						std::memcpy(&object,records+i*dobj_visibility::stride+0x98,sizeof(object));
+						if(!object)continue;
+						for(const auto select:shadow_only_consumers)
+							if(select(object)){primary_vis[i]=0;break;}
+					}
+				}
 			}
 			if(command && !rigid_visibility_consumers.empty())
 			{
@@ -299,6 +319,10 @@ namespace scene_models
 	void on_preserve_hand_visibility(visibility_callback function)
 	{
 		visibility_consumers.add(function);
+	}
+	void on_suppress_primary_visibility(visibility_callback function)
+	{
+		shadow_only_consumers.add(function);
 	}
 	void on_preserve_rigid_visibility(rigid_visibility_callback function)
 	{

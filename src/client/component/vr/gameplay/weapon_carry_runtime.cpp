@@ -1176,7 +1176,7 @@ namespace vr::gameplay::weapons::carry
 		if (!scheduler::is_executing(scheduler::pipeline::server))
 			return nullptr;
 		tick();
-		if (!batch_ready) slot_feedback.reset();
+		if (!batch_ready) { slot_feedback.reset(); }
 		return batch_ready ? &batch : nullptr;
 	}
 	void collect_interactions()
@@ -1465,36 +1465,40 @@ namespace vr::gameplay::weapons::carry
 		const auto valid_hands = batch.frame.valid_hands;
 		const auto& layout = batch.layout;
 		const auto& slots = batch.frame.holsters;
-		unsigned near_hands{};
-		if (slots.valid)
-		{
-			auto area = slots.volumes[2];
-			area.radius += .04f * body.units_per_meter;
-			for (unsigned h = 0; h < 2; ++h)
-				if ((valid_hands & (1u << h)) && area.contains(batch.hand_positions[h])) near_hands |= 1u << h;
-		}
 		const auto operated = batch.edges.pressed | batch.edges.released | batch.edges.consumed;
 		const bool blocked = sequences::for_player(batch.player).block_carry;
-		const auto cues = slot_feedback.update(batch.frame.input, near_hands, operated, [&](hand actor)
+		// One readiness cue per stowing slot (back, chest): the same candidate/clearance rules, a separate latch each.
+		const auto slot_cues = [&](back_slot_feedback& feedback_latch, bool available, body_reach_volume area, location place)
 		{
-			const auto h = unsigned(actor);
-			if (blocked || !input.squeeze[h].active || (batch.edges.deferred & (1u << h))) return false;
-			const auto candidate = back_slot_candidate(owned, actor, slots, batch.hand_positions[h], !cheats::green_beret());
-			if (candidate.action == outcome::unchanged ||
-				!hand_interaction::permits(actor, hand_interaction::domain::carry, candidate.subject,
-					hand_interaction::recipe::single, hand_interaction::role::control)) return false;
-			if (candidate.action == outcome::drawn)
-				return !input.squeeze[h].down && draw_contact(owned, slots, wrists[h].position) == location::back;
-			const auto* held = owned.find(candidate.subject);
-			if(!held)return false;
-			const auto carried=pose(*held,wrists,input,valid_hands);
-			const auto model=native_carry::geometry(held->id.weapon);
-			const bool blade=carried.authored && carried.authored->melee;
-			if(carried.owner.id()!=held->id || !model.valid || (!blade && (!carried.has_muzzle || !model.has_muzzle)))return false;
-			const auto world=blade?carried.gun:hands::pose_math::compose(carried.gun,
-				hands::pose_math::compose(carried.muzzle,hands::pose_math::inverse(model.muzzle)));
-			return native_carry::clearance(held->id.weapon,world,body.head_position);
-		});
+			unsigned near_hands{};
+			if (available)
+			{
+				area.radius += .04f * body.units_per_meter;
+				for (unsigned h = 0; h < 2; ++h)
+					if ((valid_hands & (1u << h)) && area.contains(batch.hand_positions[h])) near_hands |= 1u << h;
+			}
+			return feedback_latch.update(batch.frame.input, near_hands, operated, [&](hand actor)
+			{
+				const auto h = unsigned(actor);
+				if (blocked || !input.squeeze[h].active || (batch.edges.deferred & (1u << h))) return false;
+				const auto candidate = back_slot_candidate(owned, actor, slots, batch.hand_positions[h], !cheats::green_beret(), place);
+				if (candidate.action == outcome::unchanged ||
+					!hand_interaction::permits(actor, hand_interaction::domain::carry, candidate.subject,
+						hand_interaction::recipe::single, hand_interaction::role::control)) return false;
+				if (candidate.action == outcome::drawn)
+					return !input.squeeze[h].down && draw_contact(owned, slots, wrists[h].position) == place;
+				const auto* held = owned.find(candidate.subject);
+				if(!held)return false;
+				const auto carried=pose(*held,wrists,input,valid_hands);
+				const auto model=native_carry::geometry(held->id.weapon);
+				const bool blade=carried.authored && carried.authored->melee;
+				if(carried.owner.id()!=held->id || !model.valid || (!blade && (!carried.has_muzzle || !model.has_muzzle)))return false;
+				const auto world=blade?carried.gun:hands::pose_math::compose(carried.gun,
+					hands::pose_math::compose(carried.muzzle,hands::pose_math::inverse(model.muzzle)));
+				return native_carry::clearance(held->id.weapon,world,body.head_position);
+			});
+		};
+		const auto cues = slot_cues(slot_feedback, slots.valid, slots.volumes[2], location::back);
 		for (unsigned h = 0; h < 2; ++h)
 			if (cues & (1u << h)) feedback::carry_readiness(hand(h), input);
 		models_frame models;

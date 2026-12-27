@@ -24,8 +24,9 @@ namespace vr::gameplay::weapons::carry
   float norm{};for(float x:part.local.rotation){if(!std::isfinite(x))return false;norm+=x*x;}
   if(std::abs(norm-1)>.002f)return false;
   const auto slots=locate_holsters(body,layout);if(!slots.valid)return false;
+  const auto axis=head_pose_bridge::body_slots_frame(body).head_yaw_axis;
   const auto index=part.at==location::left_waist ? 0 : 1;
-  world=hands::pose_math::compose({slots.centers[index],holster_rotation(head_pose_bridge::body_slots_frame(body).head_yaw_axis,part.at)},part.local);
+  world=hands::pose_math::compose({slots.centers[index],holster_rotation(axis,part.at)},part.local);
   return true;
  }
  // The authored control is gun-local and exists before the first held pose.

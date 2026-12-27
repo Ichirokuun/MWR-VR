@@ -5,6 +5,13 @@
 #include "engine_stereo_bridge.hpp"
 #include "engine_stereo_owner_pass.hpp"
 #include "engine_scene_resolution.hpp"
+#include "fsr_upscaler.hpp"
+#include "dlss_upscaler.hpp"
+#include "dlss_inputs.hpp"
+#include "dlss_neural.hpp"
+#include "texture_blit.hpp"
+#include "settings.hpp"
+#include "game/game.hpp"
 #include "diagnostics.hpp"
 #include "head_pose_bridge.hpp"
 #include "native_render_session.hpp"
@@ -243,8 +250,8 @@ namespace vr::openvr
 			const auto native_status = native_render_session::active().get_status();
 			if (!native_status.available ||
 				native_status.device_generation != graphics.generation ||
-				native_status.width != status_.eyes[0].width ||
-				native_status.height != status_.eyes[0].height ||
+				native_status.width != expected_scene_width() ||
+				native_status.height != expected_scene_height() ||
 				native_status.format != static_cast<std::uint32_t>(status_.color_format) ||
 				!native_status.copy_ring)
 			{
@@ -839,8 +846,29 @@ namespace vr::openvr
 			}
 			status_.recommended_eye_width = width;
 			status_.recommended_eye_height = height;
+			// The engine renders at render_scale of the eye size when an upscaler is selected;
+			// render_eye() then upscales the scene into the full-size eye image before Submit.
+			unsigned scene_width = width, scene_height = height;
+			upscaler_active_ = false;
+			dlss_active_ = false;
+			if (const auto* mode = game::Dvar_FindVar(settings::upscaler.name); mode && mode->current.integer >= 1)
+			{
+				const auto* scale = game::Dvar_FindVar(settings::render_scale.name);
+				const float percent = scale ? std::clamp(scale->current.value, settings::render_scale.min, settings::render_scale.max)
+				                            : settings::render_scale.default_value;
+				if (percent < 99.5f)
+				{
+					scene_width = (std::max)(320u, unsigned(std::lround(width * percent / 100.f)) & ~1u);
+					scene_height = (std::max)(320u, unsigned(std::lround(height * percent / 100.f)) & ~1u);
+					upscaler_active_ = scene_width < width || scene_height < height;
+				}
+				// DLSS also runs at full size (DLAA).
+				dlss_active_ = mode->current.integer == 2;
+			}
+			status_.upscaler_scene_width = scene_width;
+			status_.upscaler_scene_height = scene_height;
 			std::string error;
-			if (!engine_scene_resolution::request({width, height}, error))
+			if (!engine_scene_resolution::request({scene_width, scene_height}, error))
 				return fail(runtime_state::fatal_for_vr, "native H2 scene resolution", -1, error);
 			status_.color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
 			return true;
@@ -925,10 +953,10 @@ namespace vr::openvr
 				return false;
 			}
 			if (!engine_scene_resolution::accepts_source({format_probe_source_.Width, format_probe_source_.Height}) ||
-				format_probe_source_.Width != status_.recommended_eye_width ||
-				format_probe_source_.Height != status_.recommended_eye_height)
+				format_probe_source_.Width != expected_scene_width() ||
+				format_probe_source_.Height != expected_scene_height())
 			{
-				error = "native submit source is not the exact SteamVR-recommended eye size";
+				error = "native submit source does not match the expected OpenVR scene size";
 				candidate.creation_error = error;
 				return false;
 			}
@@ -1060,7 +1088,7 @@ namespace vr::openvr
 			source.MiscFlags = proof.misc_flags;
 			if (!engine_stereo_owner_pass::supports_readback_source(source) ||
 				!engine_scene_resolution::accepts_source({source.Width, source.Height}) ||
-				source.Width != status_.recommended_eye_width || source.Height != status_.recommended_eye_height)
+				source.Width != expected_scene_width() || source.Height != expected_scene_height())
 			{
 				return fail(runtime_state::fatal_for_vr,
 					"native stereo target-4 contract", -1,
@@ -1720,6 +1748,23 @@ namespace vr::openvr
 			openvr_vulkan::deactivate();
 			menu_overlay_.runtime_detached();
 			compositor_api_ = nullptr;
+			dlss_inputs::invalidate();
+			fsr_.reset();
+			dlss_.reset();
+			neural_.reset();
+			blit_.reset();
+			upscaled_rtv_ = {};
+			upscaled_output_ = {};
+			upscaled_extent_ = {};
+			upscaled_format_ = {};
+			submitted_eye_textures_ = {};
+			dlss_last_pair_ = {};
+			neural_last_pair_ = {};
+			dlss_error_reported_ = false;
+			neural_error_reported_ = false;
+			neural_reported_ok_ = false;
+			upscaler_active_ = false;
+			dlss_active_ = false;
 			discard_prepared_native_pair(false);
 			if (submitted_native_pair_id_ != 0)
 			{
@@ -1749,6 +1794,9 @@ namespace vr::openvr
 			status_.color_format = 0;
 			status_.recommended_eye_width = 0;
 			status_.recommended_eye_height = 0;
+			status_.upscaler_scene_width = 0;
+			status_.upscaler_scene_height = 0;
+			status_.dlss_error.clear();
 			status_.eyes = {};
 			status_.runtime_name.clear();
 			status_.system_name.clear();
@@ -1877,10 +1925,10 @@ namespace vr::openvr
 				if (pair[index].color) pair[index].color->GetDesc(&description);
 				contract_valid = contract_valid && pair[index].color != nullptr &&
 					texture_uses_device(pair[index].color.Get(), direct_graphics_.device.Get()) &&
-					pair[index].width == status_.eyes[index].width &&
-					pair[index].height == status_.eyes[index].height &&
-					description.Width == status_.eyes[index].width &&
-					description.Height == status_.eyes[index].height &&
+					pair[index].width == expected_scene_width() &&
+					pair[index].height == expected_scene_height() &&
+					description.Width == expected_scene_width() &&
+					description.Height == expected_scene_height() &&
 					description.MipLevels == 1 && description.ArraySize == 1 &&
 					description.Format == static_cast<DXGI_FORMAT>(status_.color_format) &&
 					description.SampleDesc.Count == 1 &&
@@ -1925,6 +1973,179 @@ namespace vr::openvr
 			return true;
 		}
 
+		std::uint32_t expected_scene_width() const noexcept
+		{
+			return upscaler_active_ ? status_.upscaler_scene_width : status_.eyes[0].width;
+		}
+
+		std::uint32_t expected_scene_height() const noexcept
+		{
+			return upscaler_active_ ? status_.upscaler_scene_height : status_.eyes[0].height;
+		}
+
+		bool ensure_output_texture(const std::size_t index, const unsigned width, const unsigned height,
+			const DXGI_FORMAT format, bool& fresh)
+		{
+			fresh = false;
+			const unsigned extent = width ^ (height << 16);
+			if (upscaled_output_[index] && upscaled_rtv_[index] &&
+				upscaled_extent_[index] == extent && upscaled_format_[index] == format)
+				return true;
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = width;
+			desc.Height = height;
+			desc.MipLevels = desc.ArraySize = 1;
+			desc.Format = format;
+			desc.SampleDesc.Count = 1;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> texture;
+			Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+			if (!direct_graphics_ ||
+				FAILED(direct_graphics_.device->CreateTexture2D(&desc, nullptr, &texture)) ||
+				FAILED(direct_graphics_.device->CreateRenderTargetView(texture.Get(), nullptr, &rtv)))
+				return false;
+			upscaled_output_[index] = std::move(texture);
+			upscaled_rtv_[index] = std::move(rtv);
+			upscaled_extent_[index] = extent;
+			upscaled_format_[index] = format;
+			fresh = true;
+			return true;
+		}
+
+		ID3D11Texture2D* neural_pass(const unsigned index, ID3D11Texture2D* const source)
+		{
+			dlss_inputs::frame inputs;
+			if (!source || !dlss_inputs::take(prepared_native_pair_id_, index, inputs)) return source;
+			D3D11_TEXTURE2D_DESC desc{};
+			source->GetDesc(&desc);
+			if (desc.Width != inputs.width || desc.Height != inputs.height) return source;
+			const dlss_neural::renderer::request request{
+			    .graphics = direct_graphics_,
+			    .eye = index,
+			    .color = source,
+			    .depth = inputs.depth.Get(),
+			    .motion = inputs.motion.Get(),
+			    .width = desc.Width,
+			    .height = desc.Height,
+			    .reset = inputs.reset || neural_last_pair_[index] + 8 < prepared_native_pair_id_};
+			neural_last_pair_[index] = prepared_native_pair_id_;
+			std::string error;
+			ID3D11Texture2D* output{};
+			{
+				const auto queue = d3d11::acquire_gpu_queue_interop();
+				output = neural_.evaluate(request, error);
+			}
+			if (output)
+			{
+				if (!neural_reported_ok_)
+				{
+					console::info("[DLSS-NR] neural pass active (%ux%u)\n", desc.Width, desc.Height);
+					neural_reported_ok_ = true;
+				}
+				// Copy out of the D3D11/D3D12 shared surface into a plain non-shared eye texture for SteamVR.
+				bool fresh = false;
+				if (ensure_output_texture(index, status_.eyes[index].width, status_.eyes[index].height,
+					static_cast<DXGI_FORMAT>(status_.color_format), fresh))
+				{
+					const auto queue = d3d11::acquire_gpu_queue_interop();
+					direct_graphics_.context->CopyResource(upscaled_output_[index].Get(), output);
+					return upscaled_output_[index].Get();
+				}
+				return output;
+			}
+			if (!neural_error_reported_)
+			{
+				console::warn("[DLSS-NR] neural pass skipped: %s\n", error.c_str());
+				neural_error_reported_ = true;
+			}
+			return source;
+		}
+
+		bool draw_dlss(const unsigned index, ID3D11Texture2D* const source)
+		{
+			const auto fall_back = [&](const char* reason)
+			{
+				if (!dlss_error_reported_)
+				{
+					console::warn("[DLSS] falling back to plain scaling: %s\n", reason);
+					dlss_error_reported_ = true;
+				}
+				status_.dlss_error = reason;
+				return false;
+			};
+			dlss_inputs::frame inputs;
+			if (!source || !dlss_inputs::take(prepared_native_pair_id_, index, inputs))
+				return fall_back("scene inputs not captured yet");
+			D3D11_TEXTURE2D_DESC color{};
+			source->GetDesc(&color);
+			if (color.Width != inputs.width || color.Height != inputs.height)
+				return fall_back("scene extent mismatch");
+			bool fresh = false;
+			if (!ensure_output_texture(index, status_.eyes[index].width, status_.eyes[index].height,
+				static_cast<DXGI_FORMAT>(status_.color_format), fresh))
+				return fall_back("output image creation");
+			const auto* flags_dvar = game::Dvar_FindVar("vr_dlssFlip");
+			const int flags = flags_dvar ? flags_dvar->current.integer : 2;
+			const float jitter_sign = (flags & 8) ? -1.f : 1.f;
+			const dlss_upscaler::renderer::request request{
+			    .graphics = direct_graphics_,
+			    .eye = index,
+			    .color = source,
+			    .depth = inputs.depth.Get(),
+			    .motion = inputs.motion.Get(),
+			    .output = upscaled_output_[index].Get(),
+			    .in_width = color.Width,
+			    .in_height = color.Height,
+			    .out_width = status_.eyes[index].width,
+			    .out_height = status_.eyes[index].height,
+			    .jitter_x = inputs.jitter.x * jitter_sign,
+			    .jitter_y = inputs.jitter.y * jitter_sign,
+			    .mv_scale_x = 1.f,
+			    .mv_scale_y = 1.f,
+			    .sharpness = 0.f,
+			    .reset = fresh || inputs.reset || dlss_last_pair_[index] + 8 < prepared_native_pair_id_};
+			dlss_last_pair_[index] = prepared_native_pair_id_;
+			std::string error;
+			{
+				const auto queue = d3d11::acquire_gpu_queue_interop();
+				if (!dlss_.evaluate(request, error)) return fall_back(error.c_str());
+			}
+			status_.dlss_error.clear();
+			return true;
+		}
+
+		bool draw_fsr(const unsigned index, ID3D11Texture2D* const source, std::string& error)
+		{
+			bool fresh = false;
+			if (!ensure_output_texture(index, status_.eyes[index].width, status_.eyes[index].height,
+				static_cast<DXGI_FORMAT>(status_.color_format), fresh))
+			{
+				error = "FSR output image creation failed";
+				return false;
+			}
+			const auto* sharpness = game::Dvar_FindVar(settings::upscaler_sharpness.name);
+			const float percent = sharpness ? sharpness->current.value : settings::upscaler_sharpness.default_value;
+			const fsr_upscaler::renderer::draw_request upscale{
+			    .graphics = direct_graphics_,
+			    .source = source,
+			    .destination = upscaled_rtv_[index].Get(),
+			    .width = status_.eyes[index].width,
+			    .height = status_.eyes[index].height,
+			    .sharpness = 2.f * (1.f - std::clamp(percent, 0.f, 100.f) / 100.f),
+			    .dim = 0.f};
+			if (fsr_.draw(upscale, error)) return true;
+			const texture_blit::renderer::draw_request transfer{
+			    .graphics = direct_graphics_,
+			    .source = source,
+			    .destination = upscaled_rtv_[index].Get(),
+			    .width = status_.eyes[index].width,
+			    .height = status_.eyes[index].height,
+			    .source_encoding = texture_blit::encoding::linear,
+			    .dim = 0.f};
+			return blit_.draw(transfer, error);
+		}
+
 		bool render_eye(const std::size_t index)
 		{
 			diagnostics::record_trace(diagnostics::trace_event::runtime_render_eye,
@@ -1939,13 +2160,37 @@ namespace vr::openvr
 					index, 0);
 				return false;
 			}
+			ID3D11Texture2D* source = prepared_native_pair_[index].color.Get();
+			if (!dlss_active_ && !upscaler_active_ && dlss_neural::wanted())
+				source = neural_pass(static_cast<unsigned>(index), source);
+			if (dlss_active_ && draw_dlss(static_cast<unsigned>(index), source))
+			{
+				submitted_eye_textures_[index] = upscaled_output_[index].Get();
+			}
+			else if (upscaler_active_)
+			{
+				std::string error;
+				if (!draw_fsr(static_cast<unsigned>(index), source, error))
+				{
+					status_.last_compositor_error = error;
+					status_.state = runtime_state::recoverable_error;
+					diagnostics::record_trace(diagnostics::trace_event::runtime_render_eye_result,
+						index, 0);
+					return false;
+				}
+				submitted_eye_textures_[index] = upscaled_output_[index].Get();
+			}
+			else
+			{
+				submitted_eye_textures_[index] = source;
+			}
 			++status_.eyes[index].acquired;
 			diagnostics::record_trace(diagnostics::trace_event::runtime_render_eye_result,
 				index, 1);
 			return true;
 		}
 
-		EVRCompositorError submit_eye(const std::size_t index)
+		EVRCompositorError submit_eye(const std::size_t index, Texture_t* const prebound_vulkan = nullptr)
 		{
 			if (!gpu_frame_transport_is_armed(status_))
 			{
@@ -1954,31 +2199,39 @@ namespace vr::openvr
 			diagnostics::record_trace(diagnostics::trace_event::runtime_submit, index,
 				status_.submitted_frames);
 			++status_.direct_submit_attempts;
-			// Standard OpenVR D3D11 path: submit the ordinary same-device ring texture
-			// filled by the proven, immediate-context-ordered target-4 copy. No shared
+			ID3D11Texture2D* const eye_texture = submitted_eye_textures_[index]
+				? submitted_eye_textures_[index] : prepared_native_pair_[index].color.Get();
+			// Standard OpenVR D3D11 path: submit the ordinary same-device eye texture
+			// (either the ring texture directly or the upscaled full-eye output). No shared
 			// handle, cross-device import, CPU readback, compatibility path, or Flush exists.
-			Texture_t texture{prepared_native_pair_[index].color.Get(),
+			Texture_t texture{eye_texture,
 				TextureType_DirectX, ColorSpace_Linear};
 			std::optional<openvr_vulkan::texture> vulkan;
-			if (openvr_vulkan::active())
+			Texture_t* submit_texture = &texture;
+			if (prebound_vulkan != nullptr)
 			{
-				vulkan.emplace(prepared_native_pair_[index].color.Get(), ColorSpace_Linear);
+				submit_texture = prebound_vulkan;
+			}
+			else if (openvr_vulkan::active())
+			{
+				vulkan.emplace(eye_texture, ColorSpace_Linear);
 				if (!*vulkan)
 				{
 					++status_.direct_submit_failures;
 					return VRCompositorError_InvalidTexture;
 				}
+				submit_texture = vulkan->get();
 			}
 			const VRTextureBounds_t bounds{0.0f, 0.0f, 1.0f, 1.0f};
 			diagnostics::gpu_interop_entered(
-				reinterpret_cast<std::uintptr_t>(prepared_native_pair_[index].color.Get()), index);
+				reinterpret_cast<std::uintptr_t>(eye_texture), index);
 			const auto submit_exit = gsl::finally([]()
 			{
 				diagnostics::gpu_interop_exited();
 			});
 			const auto submit_started = pacing_clock::now();
 			const auto result = compositor_api_->Submit(index == 0 ? Eye_Left : Eye_Right,
-				vulkan ? vulkan->get() : &texture, &bounds, Submit_Default);
+				submit_texture, &bounds, Submit_Default);
 			const auto submit_us = elapsed_microseconds(submit_started);
 			record_duration(submit_us, status_.submit_call_count,
 				status_.submit_last_us, status_.submit_max_us, status_.submit_total_us);
@@ -2041,16 +2294,39 @@ namespace vr::openvr
 					return false;
 				}
 			}
-			for (std::size_t index{}; index < prepared_native_pair_.size(); ++index)
-			{
-				results[index] = submit_eye(index);
-			}
 			if (openvr_vulkan::active())
 			{
-				// Explicit_ApplicationPerformsPostPresentHandoff: the compositor
-				// starts this frame only after the handoff (DXVK queue access).
-				const openvr_vulkan::queue_lock queue(false);
-				compositor_api_->PostPresentHandoff();
+				ID3D11Texture2D* const left_tex = submitted_eye_textures_[0]
+					? submitted_eye_textures_[0] : prepared_native_pair_[0].color.Get();
+				ID3D11Texture2D* const right_tex = submitted_eye_textures_[1]
+					? submitted_eye_textures_[1] : prepared_native_pair_[1].color.Get();
+				// Batch both eyes + PostPresentHandoff under a single DXVK CS flush and
+				// submission-queue lock instead of 2 flushes + 3 locks per frame.
+				openvr_vulkan::texture_pair vulkan_pair(left_tex, right_tex, ColorSpace_Linear);
+				if (vulkan_pair)
+				{
+					for (std::size_t index{}; index < prepared_native_pair_.size(); ++index)
+					{
+						results[index] = submit_eye(index, vulkan_pair.get(index));
+					}
+					compositor_api_->PostPresentHandoff();
+				}
+				else
+				{
+					for (std::size_t index{}; index < prepared_native_pair_.size(); ++index)
+					{
+						results[index] = submit_eye(index);
+					}
+					const openvr_vulkan::queue_lock queue(false);
+					compositor_api_->PostPresentHandoff();
+				}
+			}
+			else
+			{
+				for (std::size_t index{}; index < prepared_native_pair_.size(); ++index)
+				{
+					results[index] = submit_eye(index);
+				}
 			}
 			begin_submitted_pair_timing();
 
@@ -2272,6 +2548,22 @@ namespace vr::openvr
 		prepared_frame prepared_frame_{};
 		std::array<native_render_session::eye_target, 2> prepared_native_pair_{};
 		std::uint64_t prepared_native_pair_id_{};
+		fsr_upscaler::renderer fsr_;
+		dlss_upscaler::renderer dlss_;
+		dlss_neural::renderer neural_;
+		texture_blit::renderer blit_;
+		bool upscaler_active_{};
+		bool dlss_active_{};
+		std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> upscaled_output_{};
+		std::array<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>, 2> upscaled_rtv_{};
+		std::array<unsigned, 2> upscaled_extent_{};
+		std::array<DXGI_FORMAT, 2> upscaled_format_{};
+		std::array<ID3D11Texture2D*, 2> submitted_eye_textures_{};
+		std::array<std::uint64_t, 2> dlss_last_pair_{};
+		std::array<std::uint64_t, 2> neural_last_pair_{};
+		bool dlss_error_reported_{};
+		bool neural_error_reported_{};
+		bool neural_reported_ok_{};
 		std::array<bool, 2> canted_reported_{}; // Once per process: eye-to-head cant warning.
 		std::uint64_t submitted_native_pair_id_{};
 		pacing_clock::time_point prepared_pair_started_at_{};

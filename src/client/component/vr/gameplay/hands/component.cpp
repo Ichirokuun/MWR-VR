@@ -61,6 +61,7 @@
 #include "../hand_interaction/runtime.hpp"
 #include "../equipment_runtime.hpp"
 #include "attachment_pose.hpp"
+#include "solved_arms_bridge.hpp"
 #include "../viewmodel_visibility.hpp"
 #include "../secondary_motion.hpp"
 #include <mutex>
@@ -562,6 +563,9 @@ namespace vr::gameplay::hands
 			}
 			return false;
 		}
+		std::array<std::atomic_uint64_t,40> stored_failures{};
+		// Diagnostic: which early exit of pose_stored rejected a stowed weapon (index = order of the return in the function).
+		bool stored_fail(unsigned at) noexcept {if(at<stored_failures.size())++stored_failures[at];return false;}
 		bool pose_stored(object_layout* object,
 		                 const weapons::carry::storage_scene& storage,
 		                 std::uint64_t resource,
@@ -570,7 +574,7 @@ namespace vr::gameplay::hands
 			using namespace weapons;
 			using namespace hands::pose_math;
 			if (!enabled || !enabled->current.enabled || !storage.item.id)
-				return false;
+				return stored_fail(0);
 			probe = {};
 			probe.owner = storage.item.owner;
 			const auto input = controller_input::latest();
@@ -581,41 +585,41 @@ namespace vr::gameplay::hands
 			    !head_pose_bridge::get_spatial_frame(body) || body.generation != storage.reference ||
 			    body.generation != input.reference_generation || now < body.captured_at ||
 			    now - body.captured_at > 150ms)
-				return false;
+				return stored_fail(1);
 			rig layout;
 			if (!build_rig(*object, layout, resource, assets))
-				return false;
+				return stored_fail(2);
 			const auto* profile = solver().binding.active_profile;
 			if (!profile || !solver().binding.pose_library_data.valid ||
 			    !viewmodel_visibility::ready(profile->viewmodel.visibility))
-				return false;
+				return stored_fail(3);
 			const auto* render_view = *reinterpret_cast<const std::byte* const*>(render_view_pointer);
 			if (!render_view)
-				return false;
+				return stored_fail(4);
 			vec offset{};
 			std::memcpy(offset.data(), render_view + 0x58, sizeof(offset));
 			const auto lag = render_lag(offset);
 			if (!std::all_of(offset.begin(),
 			                 offset.end(),
 			                 [](float x) { return std::isfinite(x) && std::abs(x) < 1e7f; }))
-				return false;
+				return stored_fail(5);
 			anchor gun;
 			if (!carry::place_stowed_weapon(storage.item, *profile, body, storage.layout, gun, layout.model_scale))
-				return false;
+				return stored_fail(6);
 			gun.position = sub(gun.position, offset);
 			alignas(16) std::array<std::uint32_t, 8> all{};
 			for (int i = 0; i < layout.count; ++i)
 				all[i / 32] |= 0x80000000u >> (i % 32);
 			calc_skeleton_hook.invoke<void>(object, all.data());
 			if (!object->matrices)
-				return false;
+				return stored_fail(7);
 			for (size_t i = 0; i < all.size(); ++i)
 				if ((object->calculated[i] & all[i]) != all[i])
-					return false;
+					return stored_fail(8);
 			auto solved = solver().binding.empty_bind;
 			size_model_pose(layout, solved);
 			if (!apply_weapon_rest(layout, solver().binding.pose_library_data, *profile, solved))
-				return false;
+				return stored_fail(9);
 			move_part(layout, layout.gun, gun, solved);
 			auto hidden = solver().binding.assembly_hidden;
 			const auto id = storage.item.id;
@@ -625,23 +629,27 @@ namespace vr::gameplay::hands
 				const auto ammo =
 				    physical_reload::stowed_ammunition(id, *profile->reload, view, storage.native_loaded);
 				if (!ammo)
-					return false;
+					return stored_fail(10);
 				const auto result = physical_reload::pose_stowed(layout,
 				                                                 solver().binding.mechanical_parts,
 				                                                 *profile->reload,
 				                                                 *ammo,
 				                                                 body.units_per_meter,
 				                                                 solved);
-				if (!result.valid)
-					return false;
-				hidden = combine_part_masks(hidden, result.hidden);
+				// Weapons whose magazine or belt is drawn by an independent presenter (partition mesh, belt feed)
+				// have no stowed mechanical pose. Show the receiver and barrel anyway instead of hiding the gun;
+				// the magazine/belt part simply keeps its assembly visibility.
+				if (result.valid)
+					hidden = combine_part_masks(hidden, result.hidden);
+				else if (!profile->reload->interaction.belt && !partition_mesh(*profile->reload))
+					return stored_fail(11);
 			}
 			if (profile->cylinder)
 			{
 				auto view = cylinder::current(id);
 				if (!solver().binding.cylinder_parts.valid ||
 				    (view.active && (view.owner.id() != id || view.definition != profile->cylinder)))
-					return false;
+					return stored_fail(12);
 				if (!view.active)
 				{
 					view.ammo = cylinder::import_native(
@@ -649,7 +657,7 @@ namespace vr::gameplay::hands
 					view.active = true;
 				}
 				if (!cylinder::valid(profile->cylinder->ammunition, view.ammo))
-					return false;
+					return stored_fail(13);
 				const float opening =
 				    view.ammo.phase == cylinder::action::open || view.ammo.phase == cylinder::action::opening
 				        ? 1.f
@@ -664,7 +672,7 @@ namespace vr::gameplay::hands
 				auto view = break_action::current(id);
 				if (!solver().binding.break_parts.valid ||
 				    (view.active && (view.owner.id() != id || view.definition != profile->break_open)))
-					return false;
+					return stored_fail(14);
 				if (!view.active)
 				{
 					view.ammo = break_action::import_native(profile->break_open->ammunition,
@@ -674,7 +682,7 @@ namespace vr::gameplay::hands
 					view.active = true;
 				}
 				if (!break_action::valid(profile->break_open->ammunition, view.ammo))
-					return false;
+					return stored_fail(15);
 				hidden = combine_part_masks(hidden,
 				                            break_action::pose_parts(layout,
 				                                                     solver().binding.break_parts,
@@ -685,7 +693,7 @@ namespace vr::gameplay::hands
 			}
 			const auto live = carry::stored_scene(id);
 			if (live.item.at != storage.item.at || live.item.owner.revision != storage.item.owner.revision)
-				return false;
+				return stored_fail(16);
 			// The native whole-surface mask removes the entire hand model. Mechanical
 			// masks retain their existing per-rigid/per-skinned group policy.
 			part_mask native_hidden;
@@ -1117,6 +1125,19 @@ namespace vr::gameplay::hands
 				                                                  input.sampled_at,
 				                                                  tracked);
 				twist_committed = true;
+				std::array<vec, 2> world_sh{}, world_el{}, world_wr{};
+				unsigned pub_mask = 0;
+				for (int h = 0; h < 2; ++h)
+				{
+					if (!(visible & (1u << h))) continue;
+					if (layout.arms[h].shoulder < 0 || layout.arms[h].elbow < 0 || layout.arms[h].wrist < 0) continue;
+					world_sh[h] = add(solved[layout.arms[h].shoulder].position, view_offset);
+					world_el[h] = add(solved[layout.arms[h].elbow].position, view_offset);
+					world_wr[h] = add(solved[layout.arms[h].wrist].position, view_offset);
+					pub_mask |= (1u << h);
+				}
+				if (pub_mask)
+					solved_arms_bridge::publish(spatial.generation, pub_mask, world_sh, world_el, world_wr);
 			};
 			for (int hand = 0; hand < 2; ++hand)
 			{
@@ -2271,6 +2292,9 @@ namespace vr::gameplay::hands
 			text << weapons::viewmodel_visibility::status() << first_person_mesh_size::status();
 			text << empty_native::status();
 			text << scripted_arms::status();
+			text << "stored_pose_failures=";
+			for (const auto& n : stored_failures) text << n.load() << ' ';
+			text << '\n';
 			return text.str();
 		}
 

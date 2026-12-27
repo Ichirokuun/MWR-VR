@@ -34,8 +34,16 @@ namespace vr::gameplay::weapons::underbarrel
 	// Support keeps authored distances with a broad 75-degree palm-up gate.
 	// M203 retention follows ordinary foregrip breakaway; firing stays directional.
 	// Clear firing intent excludes support only inside the firing contact.
+	// Away from the M203 trigger contact (beyond its release radius) an inward,
+	// vertical-foregrip palm also acquires support: physical gunstocks hold the
+	// front hand upright and could not take the M4 grenadier's support (GitHub #16).
+	// Inside the firing contact the inward palm stays the M203 firing grasp.
 	inline bool support_intent(float fire_distance,palm_facing palm,kind type=kind::m203)noexcept
-	{return support_facing(palm,false,type) && !(fire_distance>=0 && fire_distance<=firing_acquire && firing_facing(palm));}
+	{
+		const bool upright=type==kind::m203 && std::isfinite(fire_distance) && fire_distance>firing_release &&
+			std::isfinite(palm.firing) && palm.firing>=.258819f && palm.firing<=1.001f && std::abs(palm.support)<=1.001f;
+		return (support_facing(palm,false,type) || upright) && !(fire_distance>=0 && fire_distance<=firing_acquire && firing_facing(palm));
+	}
 	enum class contact_role { none, firing, action, support };
 	struct part_limits {float lateral{},step{},retention{};};
 	inline constexpr part_limits limits(kind type)noexcept

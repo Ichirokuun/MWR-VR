@@ -54,6 +54,7 @@ namespace vr::engine_stereo_execution
 		std::atomic<draw_indexed_observer_fn> draw_indexed_observer{};
 		std::mutex observer_registration_mutex;
 		std::atomic_uint32_t observer_mask{};
+		std::atomic_bool any_observation_needed{};
 		constexpr auto invocation_mask = (1u << invocation_observer_channel_count) - 1;
 		constexpr auto opaque_mask = 1u << invocation_observer_channel_count;
 		constexpr auto indexed_mask = opaque_mask << 1;
@@ -293,13 +294,25 @@ namespace vr::engine_stereo_execution
 				std::memory_order_acquire) & admission_writer_mask);
 		}
 
+		void refresh_observation_flag() noexcept
+		{
+			const bool gate_open = (admission_gate.load(std::memory_order_acquire) & admission_open_bit) != 0;
+			const auto mask = observer_mask.load(std::memory_order_acquire);
+			any_observation_needed.store(gate_open || mask != 0, std::memory_order_release);
+			const bool draw_indexed_needed = gate_open || (mask & (invocation_mask | indexed_mask)) != 0;
+			engine_stereo_draw_indexed::set_execution_observation_active(draw_indexed_needed);
+		}
+
 		[[nodiscard]] bool open_admission_gate(const std::uint8_t scope_flags) noexcept
 		{
 			const auto value = admission_open_bit |
 				((scope_flags & frame_scope_flag) != 0 ? admission_frame_bit : 0);
 			std::uint64_t expected{};
-			return admission_gate.compare_exchange_strong(expected, value,
-				std::memory_order_acq_rel, std::memory_order_acquire);
+			if (!admission_gate.compare_exchange_strong(expected, value,
+				std::memory_order_acq_rel, std::memory_order_acquire))
+				return false;
+			refresh_observation_flag();
+			return true;
 		}
 
 		void close_admission_gate() noexcept
@@ -312,6 +325,7 @@ namespace vr::engine_stereo_execution
 				if (admission_gate.compare_exchange_weak(observed, desired,
 					std::memory_order_acq_rel, std::memory_order_acquire))
 				{
+					refresh_observation_flag();
 					return;
 				}
 			}
@@ -339,6 +353,8 @@ namespace vr::engine_stereo_execution
 
 		[[nodiscard]] bool needs_observation(const api operation) noexcept
 		{
+			if (!any_observation_needed.load(std::memory_order_relaxed)) [[likely]]
+				return false;
 			if (admission_gate.load(std::memory_order_acquire) & admission_open_bit) return true;
 			const auto relevant = invocation_mask |
 				(operation == api::execute_command_list ? opaque_mask : 0u) |
@@ -1056,6 +1072,7 @@ namespace vr::engine_stereo_execution
 		invocation_observers[slot].store(observer, std::memory_order_release);
 		if (observer) observer_mask.fetch_or(1u << slot, std::memory_order_release);
 		else observer_mask.fetch_and(~(1u << slot), std::memory_order_release);
+		refresh_observation_flag();
 	}
 
 	void set_opaque_state_observer(const opaque_state_observer_fn observer) noexcept
@@ -1064,6 +1081,7 @@ namespace vr::engine_stereo_execution
 		opaque_state_observer.store(observer, std::memory_order_release);
 		if (observer) observer_mask.fetch_or(opaque_mask, std::memory_order_release);
 		else observer_mask.fetch_and(~opaque_mask, std::memory_order_release);
+		refresh_observation_flag();
 	}
 
 	void set_draw_indexed_observer(const draw_indexed_observer_fn observer) noexcept
@@ -1072,6 +1090,7 @@ namespace vr::engine_stereo_execution
 		draw_indexed_observer.store(observer, std::memory_order_release);
 		if (observer) observer_mask.fetch_or(indexed_mask, std::memory_order_release);
 		else observer_mask.fetch_and(~indexed_mask, std::memory_order_release);
+		refresh_observation_flag();
 	}
 
 	bool install(ID3D11DeviceContext* const context,
@@ -1826,6 +1845,7 @@ namespace vr::engine_stereo_execution
 		classifier_thread_mismatches.store(0, std::memory_order_relaxed);
 		maximum_active_writers.store(0, std::memory_order_relaxed);
 		admission_gate.store(0, std::memory_order_relaxed);
+		refresh_observation_flag();
 		distinct_contexts.store(0, std::memory_order_relaxed);
 		distinct_threads.store(0, std::memory_order_relaxed);
 		identity_truncated.store(false, std::memory_order_relaxed);

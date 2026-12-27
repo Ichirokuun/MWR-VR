@@ -1,5 +1,6 @@
 #include <std_include.hpp>
 #include "signal_flare_runtime.hpp"
+#include "body_item_display.hpp"
 #include "signal_flare_policy.hpp"
 #include "signal_flare_profile.hpp"
 #include "signal_flare_mission.hpp"
@@ -148,7 +149,14 @@ namespace vr::gameplay::equipment::special::flare
             if(!mission::active() || !scripted_control::predicted_allowed())return;
             auto base=s.root;
             if(s.value.stage==phase::stowed && s.asset)
-            {head_pose_bridge::spatial_frame body;if(!head_pose_bridge::get_spatial_frame(body) || body.generation!=s.reference)return;base=stowed(body,s.asset->center,s.asset->half_height);}
+            {
+                head_pose_bridge::spatial_frame body;if(!head_pose_bridge::get_spatial_frame(body) || body.generation!=s.reference)return;
+                base=stowed(body,s.asset->center,s.asset->half_height);
+                const auto slot_frame=head_pose_bridge::body_slots_frame(body);
+                body_item_display::publish_slot(body_item_display::slot_id::abdomen,body_item_display::icon_kind::flare,
+                    base.position,slot_frame.head_yaw_axis[1],slot_frame.units_per_meter);
+                if(!body_item_display::show_real_items())return;
+            }
             for(unsigned p=0;p<2;++p)if(visible(s,p))
             {
                 const auto bone=p?(s.value.cap_removed?s.cap_root:attached_cap(s,base)):base;
@@ -186,7 +194,11 @@ namespace vr::gameplay::equipment::special::flare
             }
             else
             {
-                if(s.value.stage==phase::stowed)at=stowed(attachments::body_frame(pose,origin),s.asset->center,s.asset->half_height);
+                if(s.value.stage==phase::stowed)
+                {
+                    if(!body_item_display::show_real_items())return result::omit;
+                    at=stowed(attachments::body_frame(pose,origin),s.asset->center,s.asset->half_height);
+                }
                 else if(s.value.held())
                 {
                     const auto h=unsigned(s.value.holder);

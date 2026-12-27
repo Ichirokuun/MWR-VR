@@ -182,6 +182,9 @@ namespace vr::engine_stereo_draw_indexed
 	// Optional presentation copy after the original draw. The callback must restore
 	// all modified context state and use the supplied trampoline, never re-enter DrawIndexed.
 	void set_draw_copy_observer(draw_copy_observer observer) noexcept;
+	// Hot-path gate toggles so DrawIndexed skips observer dispatch during 3D scene draws.
+	void set_draw_copy_active(bool active) noexcept;
+	void set_execution_observation_active(bool active) noexcept;
 	void invalidate_device(ID3D11DeviceContext* context,
 		std::uint64_t device_generation) noexcept;
 

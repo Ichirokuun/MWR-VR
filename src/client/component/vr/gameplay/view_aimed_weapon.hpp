@@ -46,9 +46,12 @@ namespace vr::gameplay::view_aimed
 	// Native view-aimed fire: the gunship guns, lock launchers in their sight and
 	// the scripted C4 detonator.
 	// village_assault Cobra designator and village_defend "airstrike_support"
-	// (air_support, GitHub #10): no VR hand holds either.
+	// (air_support, GitHub #10): no VR hand holds either. Prefixes are at most 7
+	// characters (weapon_name_starts rejects longer ones): the full
+	// "airstrike_support" never matched, so the held-gun fire gate swallowed
+	// the designator's shot and Heat strikes could not be confirmed (GitHub #19).
 	inline bool air_support_designator(std::uint32_t token) noexcept
-	{ return weapon_name_starts(token, "cobra_a") || weapon_name_starts(token, "airstrike_support"); }
+	{ return weapon_name_starts(token, "cobra_a") || weapon_name_starts(token, "airstri"); }
 	// MWR playerState weapon +0x38C. The ammunition view is invalid for these devices.
 	inline std::uint32_t native_weapon(const void* ps) noexcept
 	{std::uint32_t token{};return ps && utils::native_memory::read_bytes(&token, static_cast<const std::byte*>(ps) + 0x38c, sizeof(token)) ? token : 0;}

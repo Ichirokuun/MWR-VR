@@ -22,13 +22,17 @@ namespace vr::engine_stereo_eye_resources
 			8, 25, 31, 59, 63, 67,
 		};
 		constexpr std::size_t unordered_access_vtable_slot = 68;
+		constexpr std::size_t create_srv_device_vtable_slot = 7;
 		constexpr std::size_t maximum_target_views = 64;
 		constexpr std::size_t maximum_foreign_views_per_pair = 1024;
+		constexpr std::size_t maximum_foreign_srvs = 16384;
 
 		using shader_resource_fn = void(__stdcall*)(ID3D11DeviceContext*, UINT,
 			UINT, ID3D11ShaderResourceView* const*);
 		using unordered_access_fn = void(__stdcall*)(ID3D11DeviceContext*, UINT,
 			UINT, ID3D11UnorderedAccessView* const*, const UINT*);
+		using create_srv_fn = HRESULT(__stdcall*)(ID3D11Device*, ID3D11Resource*,
+			const D3D11_SHADER_RESOURCE_VIEW_DESC*, ID3D11ShaderResourceView**);
 
 		struct isolated_target
 		{
@@ -52,13 +56,13 @@ namespace vr::engine_stereo_eye_resources
 			std::uint32_t target_index{};
 		};
 
-		template <typename View>
+		template <typename View, std::size_t ForeignCapacity = maximum_foreign_views_per_pair>
 		struct target_view_cache
 		{
 			std::array<target_view_mapping<View>, maximum_target_views> entries{};
 			std::size_t count{};
 			stereo_pointer_index<512> known;
-			stereo_pointer_cache<maximum_foreign_views_per_pair> foreign;
+			stereo_pointer_cache<ForeignCapacity> foreign;
 		};
 
 		struct persistent_state
@@ -71,7 +75,7 @@ namespace vr::engine_stereo_eye_resources
 			std::array<isolated_target, isolated_target_count> targets{};
 			target_view_cache<ID3D11RenderTargetView> render_targets;
 			target_view_cache<ID3D11DepthStencilView> depth_stencils;
-			target_view_cache<ID3D11ShaderResourceView> shader_resources;
+			target_view_cache<ID3D11ShaderResourceView, maximum_foreign_srvs> shader_resources;
 			target_view_cache<ID3D11UnorderedAccessView> unordered_access;
 		};
 
@@ -97,8 +101,27 @@ namespace vr::engine_stereo_eye_resources
 			std::uint64_t generation{};
 		};
 
+		struct thread_fast_eye
+		{
+			ID3D11DeviceContext* context{};
+			ID3D11DeviceContext* saved_context{};
+			std::uint32_t eye{auxiliary_scene::no_view};
+			ID3D11ShaderResourceView* primary_orig{};
+			ID3D11ShaderResourceView* primary_repl{};
+			std::array<std::uint32_t, shader_stage_count> local_srv_replacements{};
+		};
+
 		std::array<utils::hook::detour, shader_stage_count> shader_hooks;
+		std::array<shader_resource_fn, shader_stage_count> shader_originals{};
 		utils::hook::detour unordered_access_hook;
+		utils::hook::detour create_srv_hook;
+		std::atomic<create_srv_fn> create_srv_original{};
+		std::atomic_uintptr_t create_srv_target{};
+		std::atomic_bool create_srv_hook_active{};
+		std::array<std::atomic_uintptr_t, isolated_target_count> isolated_original_textures{};
+		std::atomic_uint64_t isolated_srv_epoch{1};
+		std::uint64_t observed_srv_epoch{};
+		std::atomic_bool fast_abort{};
 		std::mutex hook_mutex;
 		std::mutex state_mutex;
 		std::atomic_bool hooks_installed{};
@@ -171,6 +194,71 @@ namespace vr::engine_stereo_eye_resources
 		persistent_state resources;
 		pair_state pair;
 		thread_local thread_pair_token current_pair{};
+		thread_local thread_fast_eye fast_eye{};
+
+		HRESULT __stdcall create_srv_stub(ID3D11Device* const device,
+			ID3D11Resource* const resource,
+			const D3D11_SHADER_RESOURCE_VIEW_DESC* const desc,
+			ID3D11ShaderResourceView** const output)
+		{
+			const auto original = create_srv_original.load(std::memory_order_acquire);
+			if (original == nullptr) return E_FAIL;
+			const auto hr = original(device, resource, desc, output);
+			if (SUCCEEDED(hr) && resource != nullptr && output != nullptr && *output != nullptr)
+			{
+				const auto key = reinterpret_cast<std::uintptr_t>(resource);
+				for (const auto& entry : isolated_original_textures)
+				{
+					if (entry.load(std::memory_order_relaxed) == key)
+					{
+						isolated_srv_epoch.fetch_add(1, std::memory_order_release);
+						break;
+					}
+				}
+			}
+			return hr;
+		}
+
+		void ensure_create_srv_hook(ID3D11Device* const device) noexcept
+		{
+			if (device == nullptr || create_srv_hook_active.load(std::memory_order_acquire))
+				return;
+			try
+			{
+				auto* const vtable = *reinterpret_cast<void***>(device);
+				if (vtable == nullptr) return;
+				auto* const target = vtable[create_srv_device_vtable_slot];
+				if (!utils::hook_validation::validate_executable_target(target)) return;
+				const std::lock_guard lock(hook_mutex);
+				if (create_srv_hook_active.load(std::memory_order_acquire)) return;
+				const auto existing = create_srv_target.load(std::memory_order_acquire);
+				if (existing != 0 && existing != reinterpret_cast<std::uintptr_t>(target)) return;
+				if (!create_srv_hook.is_enabled())
+				{
+					if (create_srv_hook.get_original() == nullptr)
+						create_srv_hook.create(target, reinterpret_cast<void*>(create_srv_stub));
+					else
+						create_srv_hook.enable();
+				}
+				if (!create_srv_hook.is_enabled()) return;
+				create_srv_original.store(reinterpret_cast<create_srv_fn>(create_srv_hook.get_original()),
+					std::memory_order_release);
+				create_srv_target.store(reinterpret_cast<std::uintptr_t>(target),
+					std::memory_order_release);
+				create_srv_hook_active.store(true, std::memory_order_release);
+			}
+			catch (...) {}
+		}
+
+		void publish_isolated_original_textures() noexcept
+		{
+			for (std::size_t i{}; i < isolated_target_count; ++i)
+			{
+				isolated_original_textures[i].store(
+					reinterpret_cast<std::uintptr_t>(resources.targets[i].original.Get()),
+					std::memory_order_release);
+			}
+		}
 
 		[[nodiscard]] bool valid_resource_description(const role target_role,
 			const D3D11_TEXTURE2D_DESC& value) noexcept
@@ -232,6 +320,7 @@ namespace vr::engine_stereo_eye_resources
 		{
 			const auto was_quarantined = cleanup_quarantined.exchange(true,
 				std::memory_order_acq_rel);
+			fast_abort.store(true, std::memory_order_release);
 			if (!was_quarantined)
 				quarantine_events.fetch_add(1, std::memory_order_relaxed);
 			quarantine_context.store(pair.context, std::memory_order_release);
@@ -251,6 +340,7 @@ namespace vr::engine_stereo_eye_resources
 		{
 			cleanup_quarantined.store(false, std::memory_order_release);
 			invalidation_pending.store(false, std::memory_order_release);
+			fast_abort.store(false, std::memory_order_release);
 			quarantine_context.store(0, std::memory_order_release);
 			quarantine_generation.store(0, std::memory_order_release);
 			quarantine_pair.store(0, std::memory_order_release);
@@ -263,6 +353,7 @@ namespace vr::engine_stereo_eye_resources
 		{
 			const auto was_quarantined = cleanup_quarantined.exchange(true,
 				std::memory_order_acq_rel);
+			fast_abort.store(true, std::memory_order_release);
 			if (!was_quarantined)
 				quarantine_events.fetch_add(1, std::memory_order_relaxed);
 			quarantine_context.store(context, std::memory_order_release);
@@ -272,6 +363,7 @@ namespace vr::engine_stereo_eye_resources
 			last_failure.store(reason, std::memory_order_release);
 			pair_failed.store(pair_id != 0, std::memory_order_release);
 			invalidation_pending.store(true, std::memory_order_release);
+			fast_abort.store(true, std::memory_order_release);
 			deferred_invalidations.fetch_add(1, std::memory_order_relaxed);
 		}
 
@@ -290,6 +382,9 @@ namespace vr::engine_stereo_eye_resources
 
 		[[nodiscard]] bool active_isolated_eye(ID3D11DeviceContext* const context) noexcept
 		{
+			if (fast_eye.context == context && context != nullptr &&
+				!fast_abort.load(std::memory_order_relaxed)) [[likely]]
+				return true;
 			if (cleanup_quarantined.load(std::memory_order_acquire) ||
 				invalidation_pending.load(std::memory_order_acquire) ||
 				!owner_hook_token_matches() || !owns_pair_on_current_thread() ||
@@ -305,8 +400,8 @@ namespace vr::engine_stereo_eye_resources
 			return true;
 		}
 
-		template <typename View>
-		void clear_cache(target_view_cache<View>& cache) noexcept
+		template <typename View, std::size_t ForeignCapacity>
+		void clear_cache(target_view_cache<View, ForeignCapacity>& cache) noexcept
 		{
 			for (std::size_t index{}; index < cache.count; ++index)
 				cache.entries[index] = {};
@@ -327,19 +422,27 @@ namespace vr::engine_stereo_eye_resources
 		{
 			resources.render_targets.foreign.clear();
 			resources.depth_stencils.foreign.clear();
-			resources.shader_resources.foreign.clear();
 			resources.unordered_access.foreign.clear();
+			// Material SRVs are immutable across frames while the isolated textures stay
+			// pinned; only clear the negative SRV cache if a new SRV was created for an
+			// isolated target (or if the device CreateShaderResourceView hook is absent).
+			const auto ep = isolated_srv_epoch.load(std::memory_order_acquire);
+			if (!create_srv_hook_active.load(std::memory_order_acquire) || ep != observed_srv_epoch)
+			{
+				resources.shader_resources.foreign.clear();
+				observed_srv_epoch = ep;
+			}
 		}
 
-		template <typename View>
-		[[nodiscard]] bool foreign_cached(const target_view_cache<View>& cache,
+		template <typename View, std::size_t ForeignCapacity>
+		[[nodiscard]] bool foreign_cached(const target_view_cache<View, ForeignCapacity>& cache,
 			View* const view) noexcept
 		{
 			return cache.foreign.contains(reinterpret_cast<std::uintptr_t>(view));
 		}
 
-		template <typename View>
-		void cache_foreign(target_view_cache<View>& cache, View* const view) noexcept
+		template <typename View, std::size_t ForeignCapacity>
+		void cache_foreign(target_view_cache<View, ForeignCapacity>& cache, View* const view) noexcept
 		{
 			cache.foreign.insert(reinterpret_cast<std::uintptr_t>(view));
 		}
@@ -375,9 +478,9 @@ namespace vr::engine_stereo_eye_resources
 			}
 		}
 
-		template <typename View>
+		template <typename View, std::size_t ForeignCapacity>
 		[[nodiscard]] View* create_target_view_mapping(
-			target_view_cache<View>& cache, View* const original,
+			target_view_cache<View, ForeignCapacity>& cache, View* const original,
 			const std::uint32_t target_index) noexcept
 		{
 			if (cache.count >= cache.entries.size())
@@ -413,16 +516,15 @@ namespace vr::engine_stereo_eye_resources
 			return entry.eyes[pair.current_eye < auxiliary_scene::view_count ? pair.current_eye : 0].Get();
 		}
 
-		template <typename View>
-		[[nodiscard]] View* rewrite_admitted_view(target_view_cache<View>& cache,
+		template <typename View, std::size_t ForeignCapacity>
+		[[nodiscard]] View* rewrite_admitted_view(target_view_cache<View, ForeignCapacity>& cache,
 			View* const original) noexcept
 		{
 			const auto identity = reinterpret_cast<std::uintptr_t>(original);
+			// Non-target SRVs dominate scene draws; known and foreign are disjoint.
+			if (cache.foreign.contains(identity)) return original;
 			if (const auto* index = cache.known.find(identity); index && *index < cache.count)
 				return cache.entries[*index].eyes[pair.current_eye].Get();
-			// Non-target SRVs dominate scene draws. Even a negative-cache hit used
-			// to scan every original/left/right mapping first.
-			if (foreign_cached(cache, original)) return original;
 			for (std::size_t index{}; index < cache.count; ++index)
 			{
 				const auto& entry = cache.entries[index];
@@ -450,16 +552,16 @@ namespace vr::engine_stereo_eye_resources
 			return original;
 		}
 
-		template <typename View>
-		[[nodiscard]] View* rewrite_view(target_view_cache<View>& cache,
+		template <typename View, std::size_t ForeignCapacity>
+		[[nodiscard]] View* rewrite_view(target_view_cache<View, ForeignCapacity>& cache,
 			ID3D11DeviceContext* const context, View* const original) noexcept
 		{
 			if (original == nullptr || !active_isolated_eye(context)) return original;
 			return rewrite_admitted_view(cache, original);
 		}
 
-		template <typename View>
-		[[nodiscard]] View* restore_view(const target_view_cache<View>& cache,
+		template <typename View, std::size_t ForeignCapacity>
+		[[nodiscard]] View* restore_view(const target_view_cache<View, ForeignCapacity>& cache,
 			View* const current) noexcept
 		{
 			if (current == nullptr) return nullptr;
@@ -475,8 +577,8 @@ namespace vr::engine_stereo_eye_resources
 			return current;
 		}
 
-		template <typename View>
-		void restore_bound_view(const target_view_cache<View>& cache,
+		template <typename View, std::size_t ForeignCapacity>
+		void restore_bound_view(const target_view_cache<View, ForeignCapacity>& cache,
 			View*& current) noexcept
 		{
 			auto* const restored = restore_view(cache, current);
@@ -500,6 +602,7 @@ namespace vr::engine_stereo_eye_resources
 			ID3D11DeviceContext* const context,
 			ID3D11DepthStencilView* const original) noexcept
 		{
+			if (original == nullptr || resources.depth_stencils.count == 0) return original;
 			auto* const output = rewrite_view(resources.depth_stencils, context, original);
 			if (output != original)
 				depth_stencil_replacements.fetch_add(1, std::memory_order_relaxed);
@@ -510,6 +613,7 @@ namespace vr::engine_stereo_eye_resources
 			ID3D11DeviceContext* const context,
 			ID3D11UnorderedAccessView* const original) noexcept
 		{
+			if (original == nullptr || resources.unordered_access.count == 0) return original;
 			auto* const output = rewrite_view(resources.unordered_access, context, original);
 			if (output != original)
 				unordered_access_replacements.fetch_add(1, std::memory_order_relaxed);
@@ -619,6 +723,7 @@ namespace vr::engine_stereo_eye_resources
 			if (const auto* index = cache.known.find(reinterpret_cast<std::uintptr_t>(view));
 				index && *index < cache.count)
 				return isolated != (cache.entries[*index].original.Get() == view);
+			if (!isolated && foreign_cached(cache, view)) return false;
 			// A view not rewritten by routing can still alias a private eye texture.
 			// The negative routing cache is not proof that cleanup is complete.
 			Microsoft::WRL::ComPtr<ID3D11Resource> resource;
@@ -812,6 +917,7 @@ namespace vr::engine_stereo_eye_resources
 
 			// Disable redirection before the inverse setters run. Every view handed to
 			// those setters has already been mapped eye->original above.
+			fast_eye = {};
 			pair.current_eye = auxiliary_scene::no_view;
 			active_eye.store(auxiliary_scene::no_view, std::memory_order_release);
 			if (om_unordered_count != 0)
@@ -893,18 +999,45 @@ namespace vr::engine_stereo_eye_resources
 			return true;
 		}
 
-		void shader_resource_stub(const std::size_t stage,
-			ID3D11DeviceContext* const context, const UINT start_slot,
-			const UINT view_count, ID3D11ShaderResourceView* const* const views)
+		inline void flush_local_srv_replacements() noexcept
 		{
-			const auto original = reinterpret_cast<shader_resource_fn>(
-				shader_hooks[stage].get_original());
-			if (original == nullptr) return;
-			if (!active_isolated_eye(context) || views == nullptr || view_count == 0)
+			for (std::size_t stage{}; stage < shader_stage_count; ++stage)
 			{
-				original(context, start_slot, view_count, views);
-				return;
+				if (const auto delta = fast_eye.local_srv_replacements[stage]; delta != 0)
+				{
+					shader_resource_replacements[stage].fetch_add(delta, std::memory_order_relaxed);
+					fast_eye.local_srv_replacements[stage] = 0;
+				}
 			}
+		}
+
+		inline void arm_fast_eye(ID3D11DeviceContext* const context, const std::uint32_t eye) noexcept
+		{
+			fast_eye = {};
+			fast_eye.context = context;
+			fast_eye.eye = eye;
+			if (eye < auxiliary_scene::view_count && resources.shader_resources.count != 0)
+			{
+				for (std::size_t i = 0; i < resources.shader_resources.count; ++i)
+				{
+					const auto& entry = resources.shader_resources.entries[i];
+					if (entry.target_index < resources.targets.size() &&
+						resources.targets[entry.target_index].target_id == isolated_target_id &&
+						entry.original && entry.eyes[eye])
+					{
+						fast_eye.primary_orig = entry.original.Get();
+						fast_eye.primary_repl = entry.eyes[eye].Get();
+						break;
+					}
+				}
+			}
+		}
+
+		__declspec(noinline) void shader_resource_stub_slow(const std::size_t stage,
+			const shader_resource_fn original, ID3D11DeviceContext* const context,
+			const UINT start_slot, const UINT view_count,
+			ID3D11ShaderResourceView* const* const views, const UINT first_miss)
+		{
 			if (start_slot > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT ||
 				view_count > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT - start_slot)
 			{
@@ -912,55 +1045,111 @@ namespace vr::engine_stereo_eye_resources
 				original(context, start_slot, view_count, views);
 				return;
 			}
-			// Every consumed slot is assigned below. Do not clear all 128 slots for
-			// each native material bind, or repeat the same owner admission per slot.
+			const auto run_rewrite = [&](ID3D11ShaderResourceView** const rewritten) noexcept
+			{
+				bool changed = false;
+				for (UINT index = 0; index < first_miss; ++index)
+					rewritten[index] = views[index];
+				for (UINT index = first_miss; index < view_count; ++index)
+				{
+					auto* const src = views[index];
+					auto* const dst = src == nullptr ? nullptr :
+						rewrite_admitted_view(resources.shader_resources, src);
+					rewritten[index] = dst;
+					if (dst != src)
+					{
+						changed = true;
+						++fast_eye.local_srv_replacements[stage];
+						if (fast_eye.primary_orig == nullptr && stage == 0)
+						{
+							fast_eye.primary_orig = src;
+							fast_eye.primary_repl = dst;
+						}
+					}
+				}
+				original(context, start_slot, view_count, changed ? rewritten : views);
+			};
+			if (view_count <= 16)
+			{
+				ID3D11ShaderResourceView* small_rewritten[16];
+				run_rewrite(small_rewritten);
+				return;
+			}
 			std::array<ID3D11ShaderResourceView*,
 				D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> rewritten;
-			for (UINT index{}; index < view_count; ++index)
+			run_rewrite(rewritten.data());
+		}
+
+		template <std::size_t Stage>
+		void __stdcall shader_resource_stage_stub(ID3D11DeviceContext* const context,
+			const UINT start_slot, const UINT view_count,
+			ID3D11ShaderResourceView* const* const views)
+		{
+			const auto original = shader_originals[Stage];
+			if (original == nullptr) return;
+			if (fast_eye.context != context || context == nullptr ||
+				fast_abort.load(std::memory_order_relaxed) ||
+				views == nullptr || view_count == 0)
 			{
-				rewritten[index] = views[index] == nullptr ? nullptr :
-					rewrite_admitted_view(resources.shader_resources, views[index]);
-				if (rewritten[index] != views[index])
-					shader_resource_replacements[stage].fetch_add(1,
-						std::memory_order_relaxed);
+				if (fast_eye.context != nullptr && fast_eye.context != context) [[unlikely]]
+					(void)active_isolated_eye(context);
+				original(context, start_slot, view_count, views);
+				return;
 			}
-			original(context, start_slot, view_count, rewritten.data());
+			// Ultra-fast path for single-SRV binds (MWR's hot 0x14059AAE0 path):
+			// avoids stack copies, slow-path calls, and atomic counters for SSR target 91.
+			if (view_count == 1)
+			{
+				auto* const view = views[0];
+				if (view == nullptr)
+				{
+					original(context, start_slot, 1, views);
+					return;
+				}
+				if (view == fast_eye.primary_orig)
+				{
+					auto* const repl = fast_eye.primary_repl;
+					++fast_eye.local_srv_replacements[Stage];
+					original(context, start_slot, 1, &repl);
+					return;
+				}
+				if (resources.shader_resources.foreign.contains(reinterpret_cast<std::uintptr_t>(view)))
+				{
+					original(context, start_slot, 1, views);
+					return;
+				}
+				shader_resource_stub_slow(Stage, original, context, start_slot, 1, views, 0);
+				return;
+			}
+			if (start_slot > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT ||
+				view_count > D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT - start_slot) [[unlikely]]
+			{
+				shader_resource_stub_slow(Stage, original, context, start_slot, view_count, views, 0);
+				return;
+			}
+			// Fast path: 99.8%+ of binds are non-target material SRVs already cached in
+			// foreign (strictly disjoint from known). Avoid stack copies & security cookies.
+			const auto& foreign = resources.shader_resources.foreign;
+			for (UINT index = 0; index < view_count; ++index)
+			{
+				if (auto* const view = views[index]; view != nullptr &&
+					!foreign.contains(reinterpret_cast<std::uintptr_t>(view))) [[unlikely]]
+				{
+					shader_resource_stub_slow(Stage, original, context, start_slot, view_count, views, index);
+					return;
+				}
+			}
+			original(context, start_slot, view_count, views);
 		}
 
-		void __stdcall ps_shader_resource_stub(ID3D11DeviceContext* const context,
-			const UINT start, const UINT count, ID3D11ShaderResourceView* const* views)
+		[[nodiscard]] std::array<void*, shader_stage_count> shader_stubs() noexcept
 		{
-			shader_resource_stub(0, context, start, count, views);
-		}
-
-		void __stdcall vs_shader_resource_stub(ID3D11DeviceContext* const context,
-			const UINT start, const UINT count, ID3D11ShaderResourceView* const* views)
-		{
-			shader_resource_stub(1, context, start, count, views);
-		}
-
-		void __stdcall gs_shader_resource_stub(ID3D11DeviceContext* const context,
-			const UINT start, const UINT count, ID3D11ShaderResourceView* const* views)
-		{
-			shader_resource_stub(2, context, start, count, views);
-		}
-
-		void __stdcall hs_shader_resource_stub(ID3D11DeviceContext* const context,
-			const UINT start, const UINT count, ID3D11ShaderResourceView* const* views)
-		{
-			shader_resource_stub(3, context, start, count, views);
-		}
-
-		void __stdcall ds_shader_resource_stub(ID3D11DeviceContext* const context,
-			const UINT start, const UINT count, ID3D11ShaderResourceView* const* views)
-		{
-			shader_resource_stub(4, context, start, count, views);
-		}
-
-		void __stdcall cs_shader_resource_stub(ID3D11DeviceContext* const context,
-			const UINT start, const UINT count, ID3D11ShaderResourceView* const* views)
-		{
-			shader_resource_stub(5, context, start, count, views);
+			return {reinterpret_cast<void*>(shader_resource_stage_stub<0>),
+				reinterpret_cast<void*>(shader_resource_stage_stub<1>),
+				reinterpret_cast<void*>(shader_resource_stage_stub<2>),
+				reinterpret_cast<void*>(shader_resource_stage_stub<3>),
+				reinterpret_cast<void*>(shader_resource_stage_stub<4>),
+				reinterpret_cast<void*>(shader_resource_stage_stub<5>)};
 		}
 
 		void __stdcall cs_unordered_access_stub(ID3D11DeviceContext* const context,
@@ -989,16 +1178,6 @@ namespace vr::engine_stereo_eye_resources
 				rewritten[index] = views[index] == nullptr ? nullptr :
 					rewrite_unordered_access(context, views[index]);
 			original(context, start_slot, view_count, rewritten.data(), initial_counts);
-		}
-
-		[[nodiscard]] std::array<void*, shader_stage_count> shader_stubs() noexcept
-		{
-			return {reinterpret_cast<void*>(ps_shader_resource_stub),
-				reinterpret_cast<void*>(vs_shader_resource_stub),
-				reinterpret_cast<void*>(gs_shader_resource_stub),
-				reinterpret_cast<void*>(hs_shader_resource_stub),
-				reinterpret_cast<void*>(ds_shader_resource_stub),
-				reinterpret_cast<void*>(cs_shader_resource_stub)};
 		}
 
 		[[nodiscard]] bool extract_texture(ID3D11View* const view,
@@ -1127,7 +1306,10 @@ namespace vr::engine_stereo_eye_resources
 				}
 			}
 			resources = std::move(replacement);
+			ensure_create_srv_hook(device);
+			publish_isolated_original_textures();
 			clear_all_caches();
+			observed_srv_epoch = isolated_srv_epoch.load(std::memory_order_acquire);
 			for (std::uint32_t index{}; index < resources.targets.size(); ++index)
 			{
 				if (!append_owner_view_mapping(index))
@@ -1155,6 +1337,7 @@ namespace vr::engine_stereo_eye_resources
 			{
 				current_pair = {};
 			}
+			fast_eye = {};
 			pair = {};
 			pair_failed.store(false, std::memory_order_release);
 			active_pair.store(0, std::memory_order_release);
@@ -1175,6 +1358,8 @@ namespace vr::engine_stereo_eye_resources
 		{
 			if (pair_active.load(std::memory_order_acquire)) return false;
 			resources = {};
+			publish_isolated_original_textures();
+			observed_srv_epoch = 0;
 			resources_ready.store(false, std::memory_order_release);
 			expected_context.store(0, std::memory_order_release);
 			expected_generation.store(0, std::memory_order_release);
@@ -1249,6 +1434,8 @@ namespace vr::engine_stereo_eye_resources
 						shader_hooks[stage].create(targets[stage], stubs[stage]);
 					else shader_hooks[stage].enable();
 				}
+				shader_originals[stage] = reinterpret_cast<shader_resource_fn>(
+					shader_hooks[stage].get_original());
 				shader_hook_targets[stage].store(reinterpret_cast<std::uintptr_t>(
 					targets[stage]), std::memory_order_release);
 			}
@@ -1434,8 +1621,8 @@ namespace vr::engine_stereo_eye_resources
 
 	namespace
 	{
-		template<class View>
-		bool extend_auxiliary_views(target_view_cache<View>& cache) noexcept
+		template<class View, std::size_t ForeignCapacity>
+		bool extend_auxiliary_views(target_view_cache<View, ForeignCapacity>& cache) noexcept
 		{
 			for(std::size_t i=0;i<cache.count;++i)
 			{
@@ -1487,6 +1674,23 @@ namespace vr::engine_stereo_eye_resources
 		return nullptr;
 	}
 
+	ID3D11ShaderResourceView* isolated_shader_view(const std::uint64_t pair_id,
+		const std::uint32_t eye, const std::uint32_t target_id) noexcept
+	{
+		if (!active_resource_revision(pair_id, eye)) return nullptr;
+		for (std::size_t i = 0; i < resources.shader_resources.count; ++i)
+		{
+			const auto& mapping = resources.shader_resources.entries[i];
+			if (mapping.target_index < resources.targets.size() &&
+				resources.targets[mapping.target_index].target_id == target_id &&
+				mapping.eyes[eye] != nullptr)
+			{
+				return mapping.eyes[eye].Get();
+			}
+		}
+		return nullptr;
+	}
+
 	bool begin_auxiliary(const std::uint64_t pair_id, const bool reset_history) noexcept
 	{
 		if (!owns_pair_on_current_thread() || pair.pair_id!=pair_id ||
@@ -1522,6 +1726,7 @@ namespace vr::engine_stereo_eye_resources
 			}
 		}
 		pair.current_eye=auxiliary_scene::view_index;
+		arm_fast_eye(context, auxiliary_scene::view_index);
 		active_eye.store(auxiliary_scene::view_index,std::memory_order_release);
 		return rebind_inherited_state(context) && !pair.failed;
 	}
@@ -1532,10 +1737,29 @@ namespace vr::engine_stereo_eye_resources
 			return false;
 		apply_deferred_failure_on_owner();
 		const bool restored=restore_inherited_state(reinterpret_cast<ID3D11DeviceContext*>(pair.context));
+		flush_local_srv_replacements();
+		fast_eye={};
 		pair.current_eye=auxiliary_scene::no_view;pair.auxiliary_complete=true;
 		active_eye.store(auxiliary_scene::no_view,std::memory_order_release);
 		if(!restored) {enter_cleanup_quarantine(failure::binding_contract);return false;}
 		return !pair.failed;
+	}
+
+	void set_srv_hook_bypass(const bool bypass) noexcept
+	{
+		if (bypass)
+		{
+			if (fast_eye.context != nullptr)
+			{
+				fast_eye.saved_context = fast_eye.context;
+				fast_eye.context = nullptr;
+			}
+		}
+		else if (fast_eye.saved_context != nullptr)
+		{
+			fast_eye.context = fast_eye.saved_context;
+			fast_eye.saved_context = nullptr;
+		}
 	}
 
 	bool begin_eye(const std::uint64_t pair_id, const std::uint32_t eye) noexcept
@@ -1551,6 +1775,7 @@ namespace vr::engine_stereo_eye_resources
 		apply_deferred_failure_on_owner();
 		if (pair.failed) return false;
 		pair.current_eye = eye;
+		arm_fast_eye(reinterpret_cast<ID3D11DeviceContext*>(pair.context), eye);
 		active_eye.store(eye, std::memory_order_release);
 		if (!rebind_inherited_state(
 			reinterpret_cast<ID3D11DeviceContext*>(pair.context)))
@@ -1572,6 +1797,8 @@ namespace vr::engine_stereo_eye_resources
 		const auto restored = restore_inherited_state(
 			reinterpret_cast<ID3D11DeviceContext*>(pair.context));
 		pair.completed_eye_mask |= static_cast<std::uint8_t>(1u << eye);
+		flush_local_srv_replacements();
+		fast_eye = {};
 		pair.current_eye = auxiliary_scene::no_view;
 		active_eye.store(auxiliary_scene::no_view, std::memory_order_release);
 		if (!restored)

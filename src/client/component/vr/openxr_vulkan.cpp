@@ -316,5 +316,20 @@ namespace vr::openxr::vulkan
 		}
 		return true;
 	}
+
+	XrResult release_swapchains(const XrSwapchain* const handles, const std::size_t count) noexcept
+	{
+		if (!handles || count == 0 || !original_release) return XR_SUCCESS;
+		queue_lock lock(true);
+		const XrSwapchainImageReleaseInfo info{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+		XrResult first_error = XR_SUCCESS;
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			if (handles[i] == XR_NULL_HANDLE) continue;
+			const auto res = original_release(handles[i], &info);
+			if (XR_FAILED(res) && XR_SUCCEEDED(first_error)) first_error = res;
+		}
+		return first_error;
+	}
 }
 #endif

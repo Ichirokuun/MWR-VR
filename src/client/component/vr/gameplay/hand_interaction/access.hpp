@@ -14,5 +14,6 @@ namespace vr::gameplay::hand_interaction
 		bool support_catch{true},grip_release{};
 		std::optional<bool> secondary{};
 		bool preserve_discard{};
+		bool grip_pinch{}; // off-hand Grip replaces Trigger as the magazine pinch (vr_gripMagazine)
 	};
 }

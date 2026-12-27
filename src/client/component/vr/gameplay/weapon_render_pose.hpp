@@ -35,6 +35,8 @@ namespace vr::gameplay::weapon_render_pose
 	void begin_scene(const engine_stereo_view::slot_pair& views, std::uintptr_t record,
 		const weapons::hold& owner, std::uint64_t reference) noexcept;
 	bool for_scene(const engine_stereo_view::slot_pair& views, snapshot& output, weapons::weapon_identity weapon={}) noexcept;
+	// MWR (no native skin/submission hooks): newest solved pose of the gun, not bound to a scene record.
+	bool latest(snapshot& output, weapons::weapon_identity weapon={}) noexcept;
 	// Only inside native record preparation, after its scoped viewmodel skin.
 	// False until the native skin/submission hooks are installed (MWR: not yet rebound).
 	bool available() noexcept;

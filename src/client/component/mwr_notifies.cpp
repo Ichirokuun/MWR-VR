@@ -1,6 +1,7 @@
 #include <std_include.hpp>
 #include "notifies.hpp"
 #include "scripting.hpp"
+#include "game/scripting/execution.hpp"
 #include "console.hpp"
 #include "command.hpp"
 #include "scheduler.hpp"

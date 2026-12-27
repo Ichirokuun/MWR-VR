@@ -11,6 +11,9 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 	// Main asset-owner preparation; read-only source metadata, immutable GPU subset.
 	bool prepare_skinned_part(game::XModel* model,std::string_view bone,bool subtree = false);
 	bool prepare_skinned_parts(game::XModel* model,std::span<const std::string_view> bones,bool subtree);
+	// Multi-LOD permissive skinned cut for full-body player models (hides arms/neck
+	// subtrees on the player's own DObj without affecting NPCs using the same XModel).
+	bool prepare_skinned_body_cut(game::XModel* model,std::span<const std::string_view> root_bones,unsigned& marker_bone);
 	struct skin_state {const void* object{};float model_scale{1.f};bool size_failed{};};
 	skin_state skin_object(const void* object) noexcept;
 	void restore_skin_object(skin_state) noexcept;

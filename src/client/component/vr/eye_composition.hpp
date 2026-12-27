@@ -84,6 +84,7 @@ namespace vr::eye_composition
 	enum class layer : unsigned
 	{
 		world_equipment,
+		body_equipment,
 		weapon_guides,
 		optics,
 		weapon_display,
@@ -104,6 +105,25 @@ namespace vr::eye_composition
 	namespace detail
 	{
 		inline std::array<std::atomic<callback>, static_cast<unsigned>(layer::count)> consumers{};
+		inline std::atomic<std::uint64_t> scene_depth_needed_until_ms{};
+	}
+	// Signal that a downstream eye-composition consumer will read event.scene_depth
+	// within ttl_ms. Allows native_post_aa to skip full-resolution DSV CopyResource
+	// preserve/restore passes whenever no consumer needs scene depth on this frame.
+	inline void request_scene_depth(const std::uint64_t ttl_ms = 300) noexcept
+	{
+		const auto deadline = GetTickCount64() + ttl_ms;
+		auto current = detail::scene_depth_needed_until_ms.load(std::memory_order_relaxed);
+		while (current < deadline &&
+		       !detail::scene_depth_needed_until_ms.compare_exchange_weak(
+		           current, deadline, std::memory_order_release, std::memory_order_relaxed))
+		{
+		}
+	}
+	[[nodiscard]] inline bool scene_depth_needed() noexcept
+	{
+		const auto until = detail::scene_depth_needed_until_ms.load(std::memory_order_acquire);
+		return until != 0 && GetTickCount64() <= until;
 	}
 	inline bool visible_on_weapon_display(layer slot) noexcept
 	{

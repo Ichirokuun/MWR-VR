@@ -231,8 +231,8 @@ namespace vr::gameplay::weapons::physical_reload
 				return;
 			}
 			const auto rear = static_cast<int>(owner.holding_hand()), off = 1 - rear;
-			auto trigger = input.trigger[off];if(access.release)trigger.down=false;
-			auto grip=input.squeeze[off];if(access.grip_release)grip.down=false;
+			auto trigger = access.grip_pinch ? input.squeeze[off] : input.trigger[off];if(access.release)trigger.down=false;
+			auto grip=input.squeeze[off];if(access.grip_release || access.grip_pinch)grip.down=false; // grip is the pinch itself: no fist/support-catch combos
 			const auto& release = input.secondary[rear];
 			const bool fresh = gameplay && (!magazine_grabbed_ || rules.release==mechanics::magazine_release::button || p.manual_magazine) &&
 				physical_reload::valid(p) && input.focused && input.sequence &&

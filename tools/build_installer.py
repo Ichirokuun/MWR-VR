@@ -19,7 +19,7 @@ CONFIG = sys.argv[1] if len(sys.argv) > 1 else "Release"
 BIN = ROOT / "build/bin/x64" / CONFIG
 DIST = ROOT / "build/dist"
 # The same set port/deploy.sh copies into the game folder (no .pdb/.lib).
-FILES = ["overlord.exe", "openxr_loader.dll", "overlord.vrmanifest"]
+FILES = ["overlord.exe", "openxr_loader.dll", "overlord.vrmanifest", "nvngx_dlss.dll"]
 FOLDERS = ["steamvr", "vr_input", "overlord-mwr"]
 CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 

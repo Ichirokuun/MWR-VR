@@ -50,5 +50,9 @@ namespace vr::openxr::vulkan
 	// Wraps one runtime VkImage as a DXVK render-target texture.
 	[[nodiscard]] bool wrap_image(VkImage image, std::uint32_t width, std::uint32_t height, DXGI_FORMAT format,
 		Microsoft::WRL::ComPtr<ID3D11Texture2D>& output, std::string& error) noexcept;
+
+	// Releases multiple swapchains under a single DXVK CS drain + queue lock.
+	// Cuts per-frame FlushRenderingCommands() stalls and queue submits in half.
+	[[nodiscard]] XrResult release_swapchains(const XrSwapchain* handles, std::size_t count) noexcept;
 }
 #endif

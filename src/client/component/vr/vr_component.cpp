@@ -21,6 +21,7 @@
 #include "engine_stereo_execution.hpp"
 #include "engine_stereo_output_merger.hpp"
 #include "engine_stereo_owner_pass.hpp"
+#include "engine_stereo_parallel_passes.hpp"
 #include "engine_stereo_probe.hpp"
 #include "engine_stereo_resource_ops.hpp"
 #include "engine_stereo_renderer.hpp"
@@ -157,6 +158,7 @@ namespace vr
 				graphics.generation);
 			engine_stereo_draw_indexed::invalidate_device(graphics.context.Get(),
 				graphics.generation);
+			engine_stereo_parallel_passes::invalidate_device(graphics.generation);
 			engine_backend_probe::set_device_generation(0);
 			engine_stereo_bridge::invalidate_views();
 			head_pose_bridge::invalidate_pose();
@@ -828,6 +830,22 @@ namespace vr
 			dvars::register_enum(settings::runtime_backend.name, runtime_backends.data(),
 				settings::runtime_backend.default_index, game::DVAR_FLAG_SAVED,
 				"VR backend for game startup; select it before entering the game");
+			static auto upscalers = settings::upscaler.values;
+			dvars::register_enum(settings::upscaler.name, upscalers.data(), settings::upscaler.default_index,
+				game::DVAR_FLAG_SAVED, "Eye image upscaler (FSR 1, DLSS); restart or vr_reinit to apply");
+			// DLSS sign conventions (bit 1: engine jitter x, 2: engine jitter y, 4: motion vectors, 8: DLSS jitter).
+			dvars::register_int("vr_dlssFlip", 2, 0, 15, 0, "DLSS sign conventions (debug bitmask)");
+			dvars::register_bool("vr_neuralRendering", false, game::DVAR_FLAG_SAVED,
+				"DLSS 5 neural rendering post pass (needs nvngx_dlssnr.dll in the game folder); applies immediately, also from the in-game VR options menu");
+			dvars::register_float(settings::render_scale.name, settings::render_scale.default_value,
+				settings::render_scale.min, settings::render_scale.max, game::DVAR_FLAG_SAVED,
+				"Engine render resolution as a percent of the headset eye size while an upscaler is on; restart to apply");
+			dvars::register_float(settings::upscaler_sharpness.name, settings::upscaler_sharpness.default_value,
+				settings::upscaler_sharpness.min, settings::upscaler_sharpness.max, game::DVAR_FLAG_SAVED,
+				"Upscaler sharpening (RCAS), percent");
+			dvars::register_float(settings::neural_intensity.name, settings::neural_intensity.default_value,
+				settings::neural_intensity.min, settings::neural_intensity.max, game::DVAR_FLAG_SAVED,
+				"DLSS 5 neural rendering strength, percent (applies live)");
 			static auto killfeed_styles = settings::killfeed_style.values;
 			dvars::register_enum(settings::killfeed_style.name, killfeed_styles.data(),
 				settings::killfeed_style.default_index, game::DVAR_FLAG_SAVED,
@@ -837,6 +855,8 @@ namespace vr
 			static const char* probe_modes[]{"off", "observe", nullptr};
 			vr_engine_probe = dvars::register_enum("vr_engineProbe", probe_modes, 1, game::DVAR_FLAG_NONE,
 				"CPU-only H2 view transaction observation mode");
+			engine_stereo_parallel_passes::mode = dvars::register_int("vr_parallelPasses", 0, -1, 1,
+				game::DVAR_FLAG_NONE, "Experimental scene-pass recording: 0 native (default), -1 auto, 1 threaded (renders wrong meshes)");
 			vr_engine_probe_trace = dvars::register_bool("vr_engineProbeTrace", false, game::DVAR_FLAG_NONE,
 				"Capture fixed-size engine stereo probe trace events");
 			vr_head_tracking = dvars::register_bool("vr_headTracking", true, game::DVAR_FLAG_SAVED,

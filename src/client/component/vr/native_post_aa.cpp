@@ -4,6 +4,7 @@
 #include "native_post_aa_depth.hpp"
 #include "native_post_aa_profile.hpp"
 #include "native_aa_sample.hpp"
+#include "dlss_inputs.hpp"
 #include "native_render_contract.hpp"
 #include "diagnostics/post_aa.hpp"
 #include "component/d3d11.hpp"
@@ -154,6 +155,12 @@ namespace vr::native_post_aa
 		{
 			return transition_fallback(read_mode(record), target_available);
 		}
+		// DLSS owns anti-aliasing: the VR owner skips native SMAA (the engine keeps rendering with its
+		// temporal jitter, replaced by DLSS Halton phases) and hands the unresolved image on.
+		mode owner_mode(const void* record) noexcept
+		{
+			return dlss_inputs::wanted() ? mode::none : effective_mode(record);
+		}
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> target_texture(std::uint32_t id, game::GfxImage** resolved_image = nullptr)
 		{
 			Microsoft::WRL::ComPtr<ID3D11Resource> resource, sampled;
@@ -260,7 +267,7 @@ namespace vr::native_post_aa
 		if (!record) return reject("missing_record");
 		// Use the same temporary mode as the native dispatcher. Otherwise a
 		// missing history rejects the stereo pair before the reset can run.
-		const auto selected = effective_mode(record);
+		const auto selected = owner_mode(record);
 		if (!supported(selected)) return reject("unsupported_mode");
 		for (std::size_t i = 0; i < history_targets.size(); ++i)
 		{
@@ -276,7 +283,7 @@ namespace vr::native_post_aa
 		std::uint32_t& destination, const view_identity& view) noexcept
 	{
 		if (!record || !route) return reject("display_identity");
-		const auto selected = effective_mode(record);
+		const auto selected = owner_mode(record);
 		const auto fail = [&](const char* reason, std::uint32_t target = UINT32_MAX)
 		{
 			return reject_validation(record, route, view, selected, reason, target);
@@ -315,7 +322,7 @@ namespace vr::native_post_aa
 			return reject("view_identity");
 		try
 		{
-			const auto selected = effective_mode(record);
+			const auto selected = owner_mode(record);
 			if (!supported(selected)) return reject("unsupported_mode");
 			const auto revision = engine_stereo_eye_resources::active_resource_revision(view.pair, view.eye);
 			if (!revision) return reject("history_ownership");
@@ -399,7 +406,7 @@ namespace vr::native_post_aa
 			ID3D11DepthStencilView* scene_depth{};
 			std::memcpy(&scene_depth, reinterpret_cast<const void*>(native_render_contract::target_registry_base +
 				4 * native_render_contract::target_registry_stride + 2 * sizeof(void*)), sizeof(scene_depth));
-			const bool drawn = selected >= mode::smaa && selected <= mode::filmic_smaa_t2x ?
+			const bool drawn = (view.preserve_depth && selected >= mode::smaa && selected <= mode::filmic_smaa_t2x) ?
 				histories.depth.preserve(graphics.context.Get(), scene_depth, draw) : draw();
 			if (!drawn) return reject("native_dispatch");
 			if (*reinterpret_cast<const std::uint32_t*>(frame_address) != frame)
@@ -476,6 +483,39 @@ namespace vr::native_post_aa
 					command::execute("vr_reinit", true);
 					++runtime_resets;
 				}
+			}, scheduler::pipeline::main);
+			// DLSS needs the engine's temporal jitter path (and its history/velocity targets) alive: keep
+			// r_postAA on SMAA T2x while DLSS is selected and rebuild the renderer once if it lacks them.
+			scheduler::loop([]
+			{
+				static int before_dlss = -1;
+				const auto* option = game::Dvar_FindVar("r_postAA");
+				if (!option || option->type != game::dvar_type::enumeration) return;
+				if (!alive || !dlss_inputs::wanted())
+				{
+					// Hand the user's own AA choice back once DLSS is deselected.
+					if (before_dlss >= 0 && before_dlss < int(menu_modes.size()))
+						game::Dvar_SetCommand(0x2CF72D9E, "r_postAA", menu_modes[before_dlss]);
+					before_dlss = -1;
+					return;
+				}
+				const auto selected = option->current.integer;
+				if (selected != 3 && selected != 5)
+				{
+					if (before_dlss < 0) before_dlss = selected;
+					game::Dvar_SetCommand(0x2CF72D9E, "r_postAA", menu_modes[3]);
+				}
+				const bool resources = target_available(history_targets[0]) && target_available(temporal_input_target);
+				if (!resources)
+				{
+					if (!resize_requested.exchange(true, std::memory_order_relaxed))
+					{
+						*reinterpret_cast<volatile std::int32_t*>(renderer_resize_request) = 1;
+						resize_requests.fetch_add(1, std::memory_order_relaxed);
+					}
+				}
+				else if (resize_requested.exchange(false, std::memory_order_acq_rel))
+					runtime_reset_pending.store(true, std::memory_order_release);
 			}, scheduler::pipeline::main);
 			dispatch_hook.create(dispatch_address, dispatch_stub);
 			// Install before native rendering starts. Each relay preserves the

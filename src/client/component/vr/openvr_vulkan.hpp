@@ -58,4 +58,26 @@ namespace vr::openvr_vulkan
 		bool transitioned_{};
 		bool locked_{};
 	};
+
+	// Both eye textures lent to OpenVR Submit+PostPresentHandoff under a single
+	// DXVK CS flush and submission-queue lock.
+	class texture_pair
+	{
+	public:
+		texture_pair(ID3D11Texture2D* left, ID3D11Texture2D* right, vr::EColorSpace color_space) noexcept;
+		~texture_pair();
+		texture_pair(const texture_pair&) = delete;
+		texture_pair& operator=(const texture_pair&) = delete;
+		explicit operator bool() const noexcept { return locked_; }
+		[[nodiscard]] vr::Texture_t* get(std::size_t eye) noexcept { return eye < 2 ? &textures_[eye] : nullptr; }
+	private:
+		IDXGIVkInteropDevice1* interop_{};
+		Microsoft::WRL::ComPtr<IDXGIVkInteropSurface> surfaces_[2]{};
+		VkImageLayout layouts_[2]{};
+		VkImageSubresourceRange ranges_[2]{};
+		vr::VRVulkanTextureData_t data_[2]{};
+		vr::Texture_t textures_[2]{};
+		bool transitioned_[2]{};
+		bool locked_{};
+	};
 }

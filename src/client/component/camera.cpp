@@ -12,10 +12,11 @@
 #include "vr/gameplay/ladder_runtime.hpp"
 #include "vr/gameplay/scripted_motion.hpp"
 #include "vr/gameplay/javelin_screen.hpp"
-#include "vr/gameplay/physical_stance.hpp"
 #include "vr/gameplay/fixed_sniper.hpp"
 #include "vr/gameplay/barrett_gun.hpp"
 #include "vr/gameplay/view_aimed_weapon.hpp"
+#include "vr/gameplay/native_player_life.hpp"
+#include "vr/gameplay/physical_stance.hpp"
 #include "vr/engine_stereo_renderer.hpp"
 #include "vr/head_pose_bridge.hpp"
 #include "vr/mounted_camera_transport.hpp"
@@ -82,8 +83,10 @@ namespace camera
 			return aim && aim->current.enabled;
 		}
 		bool rendered_carrier(unsigned entity,vr::pose_filter::pose& carrier,
-			vr::game_view::scripted_rotation_reference& rotation,std::uintptr_t& identity,bool require_vehicle_model=false)
+			vr::game_view::scripted_rotation_reference& rotation,std::uintptr_t& identity,bool require_vehicle_model=false,
+			bool* is_minigun=nullptr)
 		{
+			if(is_minigun)*is_minigun=false;
 			if(!entity || entity>=3998)return false;
 			std::uint16_t handle{};
 			// MWR client cposes: CG_CalcTurretView 0x140185D60 uses this array,
@@ -94,14 +97,20 @@ namespace camera
 				!utils::native_memory::read_bytes(transform.data(),pose+0x1c,sizeof(transform)))return false;
 			const auto* object=vr::h2::sp::client_entity_dobj(handle,0);
 			if(!object)return false;
-			if(require_vehicle_model)
+			if(require_vehicle_model || is_minigun)
 			{
 				vr::gameplay::hands::native_object description{};
-				game::XModel* model{};const char* name{};std::array<char,8> prefix{};
-				if(!utils::native_memory::read_bytes(&description,object,sizeof(description)) || !description.model_count ||
-					!description.models || !utils::native_memory::read_bytes(&model,description.models,sizeof(model)) || !model ||
-					!utils::native_memory::read_bytes(&name,&model->name,sizeof(name)) || !name ||
-					!utils::native_memory::read_bytes(prefix.data(),name,8) || std::string_view(prefix.data(),8)!="vehicle_")return false;
+				game::XModel* model{};const char* name{};std::array<char,32> prefix{};
+				const bool has_name=utils::native_memory::read_bytes(&description,object,sizeof(description)) && description.model_count &&
+					description.models && utils::native_memory::read_bytes(&model,description.models,sizeof(model)) && model &&
+					utils::native_memory::read_bytes(&name,&model->name,sizeof(name)) && name &&
+					utils::native_memory::read_bytes(prefix.data(),name,prefix.size()-1);
+				if(require_vehicle_model && (!has_name || std::string_view(prefix.data(),8)!="vehicle_"))return false;
+				if(is_minigun && has_name)
+				{
+					prefix.back()='\0';
+					*is_minigun=std::string_view(prefix.data())=="weapon_minigun";
+				}
 			}
 			for(float x:transform)if(!std::isfinite(x) || std::abs(x)>100000.f)return false;
 			std::array<std::array<float,3>,3> axis{};
@@ -261,6 +270,14 @@ namespace camera
 			int linked=vr::gameplay::scripted_motion::linked_parent();
 			vr::pose_filter::pose linked_pose;std::uintptr_t linked_identity{};
 			bool linked_vehicle{};
+			// Authored cutscene links (PlayerLinkToAbsolute, or weaponless story
+			// rigs like cargoship intro/fast-rope, airlift nuke crash, hunted crash)
+			// may ride inside a vehicle. Unless aiming a mounted gun or riding as
+			// an armed passenger (armada UH-60, jeepride truck), let the rig's
+			// authored camera own the shot rather than the airframe carrier.
+			const bool scripted_rig = vr::gameplay::scripted_motion::active();
+			const bool absolute_link = vr::gameplay::scripted_motion::absolute_link(ps);
+			if (absolute_link || (scripted_rig && !mounted_hand_aim())) linked = -1;
 			// H1 armada: player -> worldbody_h1_usmc_desert -> Black Hawk.
 			// Do not mistake that intermediate animated body for the carrier.
 			for(unsigned depth=0;depth<8 && linked>0 && linked!=vr::gameplay::ladders::owned_carrier();++depth)
@@ -275,7 +292,7 @@ namespace camera
 			static std::uint64_t gunship_epoch{};
 			if (gunship && !was_gunship) ++gunship_epoch;
 			was_gunship = gunship;
-			if (vr::gameplay::scripted_motion::active())
+			if (scripted_rig)
 				request.policy.translation = vr::game_view::head_translation::fixed;
 			// Fixed sniper (flat scope view): the native turret camera, no head pose
 			// (original Overlord thermal_scope camera request).
@@ -315,7 +332,8 @@ namespace camera
 				std::uint16_t entity{};
 				if(ps)std::memcpy(&entity,reinterpret_cast<const std::byte*>(ps)+0x1e,2);
 				if(linked_vehicle){entity=static_cast<std::uint16_t>(linked);carrier=linked_pose;identity=linked_identity;}
-				const bool carrier_ready=linked_vehicle || rendered_carrier(entity,carrier,carrier_rotation,identity);
+				bool minigun{};
+				const bool carrier_ready=linked_vehicle || rendered_carrier(entity,carrier,carrier_rotation,identity,false,&minigun);
 				if(!vehicle)
 				{
 					// Heat's native player origin orbits the minigun as it aims.
@@ -323,7 +341,11 @@ namespace camera
 					carrier=vr::mounted_camera_transport::translation_frame(carrier);
 					carrier_rotation={};
 				}
-				const std::array<float,3> native_eye{game::refdef->org[0],game::refdef->org[1],game::refdef->org[2]};
+				std::array<float,3> native_eye{game::refdef->org[0],game::refdef->org[1],game::refdef->org[2]};
+				// Heat (village_defend) ground weapon_minigun places tag_player ~11 inches
+				// below standing eye height right behind the spade-grip top plate (488.5 vs
+				// ~499.9 standing). Raise the seated eye to standing height over the barrel.
+				if(!vehicle && hand_aim && minigun) native_eye[2]+=11.f;
 				std::array<float,3> eye{};
 				// Boarding as a passenger and taking the gun may share one DObj,
 				// but their authored eye anchors are different seats.
@@ -333,16 +355,16 @@ namespace camera
 				{
 					if(hand_aim)std::copy(eye.begin(),eye.end(),game::refdef->org);
 					if(vehicle)carrier_rotation.source=mounted_view.revision();
-					// The seat faces the gun's arc centre (user): the physical head
-					// heading at entry looks along it, as do the neutral handles.
+					// The seat faces its clamp arc centre (turret arc or helicopter bench):
+					// the physical head heading at entry looks along it.
 					std::array<float,2> centre{};
-					// Once per gun: a carrier re-acquisition must not re-centre the view.
-					if(hand_aim && mounted_centre.owner!=seat_owner &&
+					// Once per seat: a carrier re-acquisition must not re-centre the view.
+					if((hand_aim || linked_vehicle) && mounted_centre.owner!=seat_owner &&
 						vr::mounted_camera_transport::seat_centre({ps->viewAngleClampBase[0],ps->viewAngleClampBase[1]},
 							{ps->viewAngleClampRange[0],ps->viewAngleClampRange[1]},centre))
 						mounted_centre={seat_owner,mounted_view.revision(),std::remainder(centre[1]-
 							(vehicle?vr::mounted_camera_transport::heading(carrier_rotation.axis):0.f),360.f),centre[1]};
-					if(hand_aim && mounted_centre.owner==seat_owner)
+					if((hand_aim || linked_vehicle) && mounted_centre.owner==seat_owner)
 					{
 						carrier_rotation.axis=vr::mounted_camera_transport::turned(vehicle?carrier_rotation.axis:
 							vr::pose_filter::identity,mounted_centre.offset);
@@ -359,7 +381,7 @@ namespace camera
 				// Seat the current physical head at the authored eye once on gun
 				// entry. Keep subsequent head motion 1:1 in the shared hand frame.
 				if(hand_aim && carrier_ready)request.position_epoch=request.epoch;
-				if(hand_aim && mounted_centre.owner==seat_owner && mounted_centre.revision==mounted_view.revision())
+				if((hand_aim || linked_vehicle) && mounted_centre.owner==seat_owner && mounted_centre.revision==mounted_view.revision())
 					request.policy.entry=vr::game_view::camera_entry::align;
 				if(carrier_rotation.source)
 				{
@@ -367,11 +389,15 @@ namespace camera
 					request.policy.source=vr::game_view::rotation_source::tag;
 				}
 			}
-			// Script link with a clamped view (coup car, story rigs): the native
-			// clamp dropped the HMD yaw sent in the command, so the head stopped at
-			// the clamp edge (user report). Use H2's vehicle scene camera instead:
-			// the native view yaw carries the rig, the head looks around freely.
-			// The command side stops feeding the head (controller_component).
+			// Scripted cutscene links (PlayerLinkToAbsolute, PlayerLinkToDelta,
+			// PlayerLinkTo, PlayerLinkToBlend — e.g. cargoship rescue/intro,
+			// hunted crash, airlift nuke crash, aftermath wakeup, jeepride
+			// bridge/Zakhaev ending, coup, airplane freefall): the native clamp
+			// stops receiving HMD yaw (controller_component), so refdef->axis
+			// carries the pure authored 3D camera (yaw, pitch, roll). Follow all
+			// three axes additively from the native view matrix with entry
+			// alignment so dramatic tilts/look-ups stay intact while keeping
+			// free VR head look on top.
 			static bool was_clamped{};
 			static std::uint64_t clamped_epoch{};
 			const bool clamped = request.epoch == 0 && vr::gameplay::scripted_motion::clamped_link(ps);
@@ -379,20 +405,69 @@ namespace camera
 			was_clamped = clamped;
 			if (clamped)
 			{
-				const auto translation = request.policy.translation;
-				request = {vr::game_view::camera_profiles::vehicle, clamped_epoch | (1ull << 57)};
-				if (translation == vr::game_view::head_translation::fixed)
-					request.policy.translation = translation;
+				const auto translation = (absolute_link || request.policy.translation == vr::game_view::head_translation::fixed)
+					? vr::game_view::head_translation::fixed
+					: vr::game_view::head_translation::attenuated;
+				vr::game_view::camera_policy policy{
+					vr::game_view::camera_owner::script,
+					vr::game_view::head_rotation::free,
+					translation,
+					vr::game_view::script_rotation::additive,
+					vr::game_view::script_axes::all,
+					vr::game_view::rotation_source::view,
+					vr::game_view::camera_entry::align
+				};
+				request = {policy, clamped_epoch | (1ull << 57)};
 			}
-			if (!mounted_hand_aim()) mounted_centre={};
-			if (!mounted_hand_aim() && !linked_vehicle) {mounted_view.reset();mounted_probe.active=false;}
-			// Real crouch/prone already lowers the tracked head: cancel the native
-			// eye-height drop up to that much so the view is not lowered twice.
-			if (ps && request.policy == vr::game_view::camera_profiles::gameplay && !request.epoch)
+			// Player death (Overlord beta 8, docs/vr-player-death.md): H2 death_view +
+			// camera_request_for. The native death camera owns the eye, so the view sinks
+			// with the authored fall instead of staying at the tracked standing height;
+			// the head keeps free yaw/pitch/roll and physical head translation is
+			// attenuated by vr_scriptedHeadScale. The gameplay roomscale request ignored it.
+			// H1 has no H2 authored free-death body (movement type 7): its dead view
+			// height snaps from standing to 8 units in ~0.2 s. Ease the eye from the last
+			// living height to the native one over the fall instead (smoothstep), so the
+			// player sinks to the ground as in the H2 death animation.
+			static bool was_dead{};
+			static std::uint64_t death_epoch{};
+			static float alive_height{};
+			static std::chrono::steady_clock::time_point death_at{};
+			constexpr float death_fall_seconds = 1.4f;
+			const bool dead = ps && vr::gameplay::player_life::dead(ps);
+			const auto now = std::chrono::steady_clock::now();
+			if (dead && !was_dead) {++death_epoch; death_at = now;}
+			if (ps && !dead) alive_height = ps->viewHeightCurrent;
+			was_dead = dead;
+			if (dead)
 			{
-				const auto head = vr::head_pose_bridge::get_status();
-				game::refdef->org[2] += vr::gameplay::physical_stance::eye_compensation_units(ps->viewHeightCurrent, head.world_scale);
+				auto policy = vr::game_view::camera_profiles::aligned;
+				const auto* gain = game::Dvar_FindVar("vr_scriptedHeadScale");
+				policy.translation_gain = gain ? gain->current.value : 0.1f;
+				const auto epoch = death_epoch | (1ull << 55);
+				request = {policy, epoch, epoch, epoch};
+				carrier_rotation = {};
+				const float t = std::clamp(std::chrono::duration<float>(now - death_at).count() / death_fall_seconds, 0.f, 1.f);
+				const float fallen = t * t * (3.f - 2.f * t);
+				const float drop = alive_height - ps->viewHeightCurrent;
+				if (std::isfinite(drop) && drop > 0.f && drop < 100.f)
+					game::refdef->org[2] += drop * (1.f - fallen);
 			}
+			// Real crouch/prone: keep the standing eye base while the game's stance
+			// is low because of it, until the native view has risen again.
+			static bool compensating{};
+			if (ps && !dead)
+			{
+				const float height = ps->viewHeightCurrent;
+				if (vr::gameplay::physical_stance::head_low) compensating = true;
+				else if (height >= 59.5f) compensating = false;
+				vr::head_pose_bridge::view_lift = compensating ? std::clamp(60.f - height, 0.f, 50.f) : 0.f;
+			}
+			else
+			{
+				compensating = false;
+				vr::head_pose_bridge::view_lift = 0.f;
+			}
+			if (!mounted_hand_aim() && !linked_vehicle) {mounted_centre={};mounted_view.reset();mounted_probe.active=false;}
 			if (ps && vr::head_pose_bridge::apply_camera(game::refdef->org, game::refdef->axis,
 				ps->commandTime, game::cgs->refdefViewAngles, request,carrier_rotation.source?&carrier_rotation:nullptr))
 			{

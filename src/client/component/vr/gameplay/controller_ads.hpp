@@ -54,7 +54,7 @@ namespace vr::gameplay::weapons
 			// Center-eye tolerance admits either aiming eye and different sight
 			// heights. The physical lens applies its own eye box afterwards.
 			const bool aligned=ads_alignment::inside(alignment,active_,thermal_,muzzle.ads_sight_to_muzzle_meters);
-			const auto dwell=std::chrono::milliseconds(thermal_ ? 40 : 100);
+			const auto dwell=std::chrono::milliseconds(thermal_ ? 40 : 50);
 			if (!active_)
 			{
 				leaving_ = false;

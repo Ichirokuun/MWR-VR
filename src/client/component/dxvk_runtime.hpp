@@ -104,7 +104,10 @@ namespace dxvk_runtime
 		// no frame-rate limiter and no forced v-sync. Options the user already set
 		// in DXVK_CONFIG come later and win.
 		{
-			std::wstring config = L"dxvk.latencySleep = False; dxgi.maxFrameRate = 0; dxgi.syncInterval = 0";
+			std::wstring config =
+				L"dxvk.latencySleep = False; dxgi.maxFrameRate = 0; dxgi.syncInterval = 0; "
+				L"d3d11.relaxedBarriers = True; d3d11.relaxedGraphicsBarriers = True; "
+				L"dxvk.enableGraphicsPipelineLibrary = Auto; dxvk.zeroMappedMemory = False";
 			wchar_t existing[1024]{};
 			if (const auto length = GetEnvironmentVariableW(L"DXVK_CONFIG", existing, 1024); length > 0 && length < 1024)
 				config += L"; " + std::wstring(existing, length);

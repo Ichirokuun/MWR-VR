@@ -41,6 +41,9 @@ namespace vr::native_waypoints
 		// cursor hint 3869F0); MWR localized config strings start at 0xf4, not 0xf5.
 		constexpr std::uintptr_t hud_elem_draw=0x140157170,hud_text_draw=0x140156F70,config_string=0x1401A2F10,cursor_hint_draw=0x140162480;
 		constexpr int localized_config_base=0xf4;
+		// MWR CG_OwnerDraw case 97 (CGDeadQuote): CALL 0x1401660B0 -> 0x140162D00, same
+		// (cg, rect, font, scale, color, style, x, y) ABI as H2 0x14038AEE3 -> 0x1403874C0.
+		constexpr std::uintptr_t dead_quote_site=0x1401660B0,dead_quote_draw=0x140162D00;
 		struct cursor { std::uintptr_t base{}, used{}; };
 		cursor commands() noexcept
 		{
@@ -153,7 +156,7 @@ namespace vr::native_waypoints
 			// optional hint, with ordinary text flags. Tag its exact allocation,
 			// never all unflagged text or a translated string match.
 			bool drawn{};
-			const auto draw=[&]{drawn=true;utils::hook::invoke<void>(0x1403874C0,cg,rect,font,scale,color,style,x,y);};
+			const auto draw=[&]{drawn=true;utils::hook::invoke<void>(dead_quote_draw,cg,rect,font,scale,color,style,x,y);};
 			draw_narrative_text(draw);if(!drawn)draw();
 		}
 		// MWR cursor hint formatter (0x140165B00): sethintstring text with its
@@ -350,14 +353,21 @@ namespace vr::native_waypoints
 		void post_unpack() override
 		{
 			// MWR: R_InitNextFrame 0x140582F70 is rebound so menu/HUD command
-			// ownership is invalidated per reused frontend arena. The H2 CG
-			// waypoint, death quote, cursor hint and script HUD boundaries below
+			// ownership is invalidated per reused frontend arena. Script HUD, cursor
+			// hint and death quote are rebound; the H2 CG waypoint boundaries below
 			// are not rebound yet and stay disabled.
 			constexpr std::uint8_t mwr_reset[]{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x10};
 			if (!verify(0x140582F70,mwr_reset))
 			{ console::error("[VR indicators] native frame reset signature rejected\n"); return; }
 			reset_hook.create(0x140582F70,reset_stub);
 			install_script_hud();
+			// Death quote/hint text joins the narrative layer (otherwise it is
+			// excluded with other unflagged HUD text and never reaches the eyes).
+			constexpr std::uint8_t dead_quote_call[]{0xe8,0x4b,0xcc,0xff,0xff};
+			constexpr std::uint8_t dead_quote_entry[]{0x40,0x56,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x81,0xec,0x18,0x02,0x00,0x00};
+			if(verify(dead_quote_site,dead_quote_call) && verify(dead_quote_draw,dead_quote_entry))
+				utils::hook::call(dead_quote_site,dead_quote_stub);
+			else console::error("[VR narrative] native death quote boundary rejected\n");
 			if (!h2_boundaries_rebound) return;
 			constexpr std::uint8_t waypoint[]{0x40,0x55,0x53,0x57,0x48,0x8d,0xac,0x24,0x60,0xff,0xff,0xff};
 			constexpr std::uint8_t projection[]{0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x74,0x24,0x18};
@@ -373,11 +383,6 @@ namespace vr::native_waypoints
 			clamp_hook.create(0x14037A1A0,clamp_stub);
 			waypoint_hook.create(0x140378CD0,waypoint_stub);
 			ready.store(true);
-			constexpr std::uint8_t dead_quote_call[]{0xe8,0xd8,0xc5,0xff,0xff};
-			constexpr std::uint8_t dead_quote_entry[]{0x40,0x55,0x56,0x41,0x55,0x41,0x57,0x48,0x8d,0xac,0x24,0xc8,0xfe,0xff,0xff};
-			if(verify(0x14038AEE3,dead_quote_call) && verify(0x1403874C0,dead_quote_entry))
-				utils::hook::call(0x14038AEE3,dead_quote_stub);
-			else console::error("[VR narrative] native death quote boundary rejected\n");
 		}
 		void pre_destroy() override { ready.store(false); }
 	};

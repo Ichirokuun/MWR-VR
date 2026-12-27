@@ -97,6 +97,8 @@ namespace vr
 		std::int64_t color_format{};
 		std::uint32_t recommended_eye_width{};
 		std::uint32_t recommended_eye_height{};
+		std::uint32_t upscaler_scene_width{}, upscaler_scene_height{};
+		std::string dlss_error; // empty while DLSS runs (or is not selected)
 		std::int32_t session_state{};
 		std::int64_t last_xr_result{};
 		std::uint64_t submitted_frames{};

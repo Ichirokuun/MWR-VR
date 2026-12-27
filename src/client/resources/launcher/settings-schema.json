@@ -16,6 +16,50 @@
     "description": "settings.halfRateHint"
   },
   {
+    "name": "vr_upscaler",
+    "category": "basics",
+    "group": "settings.upscaling",
+    "label": "settings.upscaler",
+    "type": "choice",
+    "description": "settings.upscalerHint"
+  },
+  {
+    "name": "vr_renderScale",
+    "category": "basics",
+    "group": "settings.upscaling",
+    "label": "settings.renderScale",
+    "type": "number",
+    "description": "settings.renderScaleHint"
+  },
+  {
+    "name": "vr_upscalerSharpness",
+    "category": "basics",
+    "group": "settings.upscaling",
+    "label": "settings.upscalerSharpness",
+    "type": "number",
+    "description": "settings.upscalerSharpnessHint"
+  },
+  {
+    "name": "vr_neuralRendering",
+    "category": "basics",
+    "group": "settings.upscaling",
+    "label": "settings.neuralRendering",
+    "type": "toggle",
+    "description": "settings.neuralRenderingHint"
+  },
+  {
+    "name": "vr_neuralIntensity",
+    "category": "basics",
+    "group": "settings.upscaling",
+    "label": "settings.neuralIntensity",
+    "type": "number",
+    "description": "settings.neuralIntensityHint",
+    "visibleWhen": [
+      "vr_neuralRendering",
+      true
+    ]
+  },
+  {
     "name": "vr_dxvk",
     "category": "basics",
     "group": "settings.runtimeBackend",
@@ -728,6 +772,14 @@
     "description": "settings.originalAKMagazineHint"
   },
   {
+    "name": "vr_gripMagazine",
+    "category": "gameplay",
+    "group": "settings.weaponInteraction",
+    "label": "settings.gripMagazine",
+    "type": "toggle",
+    "description": "settings.gripMagazineHint"
+  },
+  {
     "name": "vr_chamberingGuide",
     "category": "gameplay",
     "group": "settings.weaponInteraction",
@@ -931,6 +983,22 @@
     "label": "settings.debugCover",
     "type": "toggle",
     "description": "settings.debugCoverHint"
+  },
+  {
+    "name": "vr_fullBody",
+    "category": "personalization",
+    "group": "settings.body",
+    "label": "settings.fullBody",
+    "type": "toggle",
+    "description": "settings.fullBodyHint"
+  },
+  {
+    "name": "vr_bodyItemDisplay",
+    "category": "personalization",
+    "group": "settings.body",
+    "label": "settings.bodyItemDisplay",
+    "type": "choice",
+    "description": "settings.bodyItemDisplayHint"
   },
   {
     "name": "vr_tracerStyle",

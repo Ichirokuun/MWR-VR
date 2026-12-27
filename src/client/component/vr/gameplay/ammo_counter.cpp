@@ -3,6 +3,7 @@
 #include "native_ammunition.hpp"
 #include "physical_reload_runtime.hpp"
 #include "tube_runtime.hpp"
+#include "weapon_hud_source.hpp"
 #include "hands/position_offset.hpp"
 #include "../directional_ui.hpp"
 #include "../native_waypoints.hpp"
@@ -98,8 +99,13 @@ namespace vr::gameplay::ammo_counter
 			}
 			const auto now = std::chrono::steady_clock::now();
 			const bool show_always = always && always->current.enabled;
+			// "Always show ammo" uses the game's own ammo UI (weapon_hud) at the gun; keep the
+			// wrist counter only for a hand whose native tree is not currently rendered.
+			const auto native = weapon_hud::source_owners();
 			for (unsigned i = 0; i < 2; ++i)
 			{
+				if (show_always && native[weapon_hud::source_index(i, weapon_hud::feed::primary)].owner.weapon)
+					current[i].valid = false;
 				if (current[i].valid && current[i].reloading) reloading_seen[i] = now;
 				if (!show_always && current[i].valid && now - reloading_seen[i] > linger) current[i].valid = false;
 			}

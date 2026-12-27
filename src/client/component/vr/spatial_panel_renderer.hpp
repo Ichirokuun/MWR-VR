@@ -75,6 +75,7 @@ namespace vr::spatial_panel
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> screen_ps_;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> ink_ps_;
+		Microsoft::WRL::ComPtr<ID3D11PixelShader> layer_ps_;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> optic_ps_;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> recording_ps_;
 		Microsoft::WRL::ComPtr<ID3D11PixelShader> scope_ps_;

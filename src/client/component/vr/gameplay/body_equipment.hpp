@@ -4,6 +4,7 @@
 #include "body_reach_volume.hpp"
 #include "../head_pose_bridge.hpp"
 #include "../controller_input.hpp"
+#include <atomic>
 
 namespace vr::gameplay::equipment
 {
@@ -17,6 +18,10 @@ namespace vr::gameplay::equipment
 	{
 		float forward{.045f},down{.35f},spacing{.18f},grab_radius{.10f};
 	};
+	// Forward & downward offsets (metres) of the chest row while the full-body torso
+	// is drawn: keeps grenades and knife snug on the lower vest pouches out of sightline.
+	inline std::atomic<float> torso_clearance{0.f};
+	inline std::atomic<float> torso_drop{0.f};
 	struct chest_slots
 	{
 		bool valid{};
@@ -40,7 +45,7 @@ namespace vr::gameplay::equipment
 		for (auto axis:body.head_yaw_axis) if (!std::isfinite(dot(axis,axis)) || std::abs(dot(axis,axis)-1)>.001f) return out;
 		if (std::abs(dot(body.head_yaw_axis[0],body.head_yaw_axis[1]))>.001f || length(sub(cross(body.head_yaw_axis[0],body.head_yaw_axis[1]),body.head_yaw_axis[2]))>.001f) return out;
 		for (float x:body.head_position) if (!std::isfinite(x)) return out;
-		const auto center=add(body.head_position,scale(sub(scale(body.head_yaw_axis[0],layout.forward),scale(body.head_yaw_axis[2],layout.down)),body.units_per_meter));
+		const auto center=add(body.head_position,scale(sub(scale(body.head_yaw_axis[0],layout.forward+torso_clearance.load(std::memory_order_relaxed)),scale(body.head_yaw_axis[2],layout.down+torso_drop.load(std::memory_order_relaxed))),body.units_per_meter));
 		const auto rotation=from_axis({scale(body.head_yaw_axis[2],-1),body.head_yaw_axis[1],body.head_yaw_axis[0]});
 		for (unsigned i=0;i<3;++i)
 		{

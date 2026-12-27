@@ -44,6 +44,9 @@ namespace vr::gameplay::weapons::physical_reload
 		game::dvar_t* enabled{};
 		game::dvar_t* automatic{}; // vr_autoReload
 		game::dvar_t* original_ak{};
+		game::dvar_t* grip_magazine{}; // vr_gripMagazine: off-hand grip (not trigger) pulls the magazine
+		bool grip_pinch()noexcept{return grip_magazine && grip_magazine->current.enabled;}
+		hand_interaction::button pinch_button()noexcept{return grip_pinch()?hand_interaction::button::grip:hand_interaction::button::trigger;}
 		std::mutex mutex;
 		scene_frame last_published_scene{}; // Diagnostics never drive mechanics.
 		instance_cache<scene_frame,carry::inventory::capacity> scenes;
@@ -285,13 +288,13 @@ namespace vr::gameplay::weapons::physical_reload
 				value->view.owner, contact, scene.gameplay && scene.owner.id() == observed.ammo.id(), now,
 				[&](const auto& tx) { return commit(*value, tx); }, {scene.manipulation,
 				hand_interaction::granted(hand(1-int(scene.owner.holding_hand())),hand_interaction::domain::magazine,scene.owner.id()),
-				hand_interaction::granted(hand(1-int(scene.owner.holding_hand())),hand_interaction::domain::magazine,scene.owner.id(),hand_interaction::button::trigger,hand_interaction::role::supply),
-				hand_interaction::input(hand(1-int(scene.owner.holding_hand())),hand_interaction::button::trigger).press,
-				hand_interaction::granted(hand(1-int(scene.owner.holding_hand())),hand_interaction::domain::magazine,scene.owner.id(),hand_interaction::button::trigger,hand_interaction::role::part),hand_interaction::input(hand(1-int(scene.owner.holding_hand())),hand_interaction::button::trigger).release,
-				hand_interaction::granted(hand(1-int(scene.owner.holding_hand())),hand_interaction::domain::magazine,scene.owner.id(),hand_interaction::button::trigger,hand_interaction::role::supply),
+				hand_interaction::granted(hand(1-int(scene.owner.holding_hand())),hand_interaction::domain::magazine,scene.owner.id(),pinch_button(),hand_interaction::role::supply),
+				hand_interaction::input(hand(1-int(scene.owner.holding_hand())),pinch_button()).press,
+				hand_interaction::granted(hand(1-int(scene.owner.holding_hand())),hand_interaction::domain::magazine,scene.owner.id(),pinch_button(),hand_interaction::role::part),hand_interaction::input(hand(1-int(scene.owner.holding_hand())),pinch_button()).release,
+				hand_interaction::granted(hand(1-int(scene.owner.holding_hand())),hand_interaction::domain::magazine,scene.owner.id(),pinch_button(),hand_interaction::role::supply),
 				hand_interaction::input(hand(1-int(scene.owner.holding_hand())),hand_interaction::button::grip).release,
 				hand_interaction::input(scene.owner.holding_hand(),hand_interaction::button::secondary).press,
-				reload_items::can_release(value->view.definition)});
+				reload_items::can_release(value->view.definition),grip_pinch()});
 			value->view.slide_held = value->gesture.slide_held();
 			if (value->gesture.feedback_effect() != mechanics::effect::none)
 				emit_feedback(*value, value->gesture.feedback_effect());
@@ -463,11 +466,11 @@ namespace vr::gameplay::weapons::physical_reload
 		for(const auto& entry:scenes.entries())if(entry.id)
 		{
 			auto s=entry.value;const auto* live=input.find(entry.id);if(!live || !valid_hand(live->owner.holding_hand()))continue;
-			const auto actor=hand(1-int(live->owner.holding_hand()));const auto edge=hi::input(actor,hi::button::trigger);
+			const auto actor=hand(1-int(live->owner.holding_hand()));const auto edge=hi::input(actor,pinch_button());
 			const auto release=hi::input(live->owner.holding_hand(),hi::button::secondary);
 			const auto grip=hi::input(actor,hi::button::grip);
 			const bool support_catch=s.definition && s.definition->interaction.support_magazine_catch &&
-				live->owner.can_fire() && live->owner.support==actor && release.press && grip.down && !grip.release && edge.down && !edge.release;
+				!grip_pinch() && live->owner.can_fire() && live->owner.support==actor && release.press && grip.down && !grip.release && edge.down && !edge.release;
 			if(!support_catch && (!edge.press || !edge.down))continue;
 			const auto* value=find(entry.id);auto view=value?value->view:presentation{};
 			if (!view.active)
@@ -501,7 +504,7 @@ namespace vr::gameplay::weapons::physical_reload
 			const float distance=supply?g.waist_distance/p.waist_radius:part;
 			if(!std::isfinite(distance) || distance>1)continue;
 			const auto pose=s.contact.knife_held?(supply && s.definition->knife_magazine_in_wrist?hi::recipe::knife_magazine:!supply && !s.definition->knife_slide_grips.empty()?hi::recipe::knife_part:hi::recipe::single):hi::recipe::single;
-			hi::offer({actor,{hi::object(hi::domain::magazine,entry.id,0,s.assembly),supply?hi::role::supply:hi::role::part,hi::button::trigger,pose,{}},edge.event,supply?30u:20u,distance,1,true,true});
+			hi::offer({actor,{hi::object(hi::domain::magazine,entry.id,0,s.assembly),supply?hi::role::supply:hi::role::part,pinch_button(),pose,{}},edge.event,supply?30u:20u,distance,1,true,true});
 		}
 	}
 	void update_interactions(){tick(true);}
@@ -588,7 +591,7 @@ namespace vr::gameplay::weapons::physical_reload
 			const auto& v=i.view;const bool supply=v.magazine_leased();
 			const auto pose=supply && v.knife_magazine_grasp?hi::recipe::knife_magazine:!supply && v.knife_slide_grasp?hi::recipe::knife_part:hi::recipe::single;
 			hi::observed(hand(1-int(v.owner.holding_hand())),{hi::object(hi::domain::magazine,v.owner.id(),0,i.assembly),supply?hi::role::supply:hi::role::part,
-				hi::button::trigger,pose,{}});
+				pinch_button(),pose,{}});
 		}
 	}
 	std::uint64_t magazine_insertions() noexcept { return magazine_inserts.load(); }
@@ -765,6 +768,8 @@ namespace vr::gameplay::weapons::physical_reload
 				"Native reload with the stock animation (B or empty magazine) instead of physical magazine/shell/cylinder/break-action feeds");
 			original_ak = dvars::register_bool(settings::original_ak_attachment.name, settings::original_ak_attachment.default_value,
 				game::DVAR_FLAG_SAVED, "Original Overlord AK magazine rail attachment; restart to apply to existing instances");
+			grip_magazine = dvars::register_bool(settings::grip_magazine.name, settings::grip_magazine.default_value, game::DVAR_FLAG_SAVED,
+				"Off-hand Grip instead of Trigger pulls the magazine out of the weapon");
 			command::add("vr_reload_interaction_status", [] {
 				// Snapshot under the gameplay lock; formatting/console/I/O must not
 				// block scene publication or the authoritative simulation callback.

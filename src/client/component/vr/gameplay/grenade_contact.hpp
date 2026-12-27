@@ -5,6 +5,9 @@ namespace vr::gameplay::grenades
 {
 	inline constexpr float pin_acquire_meters=.10f;
 	inline constexpr float pin_stroke_meters=.08f;
+	// Teeth pull: mouth point relative to the head origin (forward along the view yaw, down).
+	inline constexpr float mouth_forward_meters=.06f;
+	inline constexpr float mouth_down_meters=.10f;
 	// The native pin shafts run along model +Y; this axis rotates with the
 	// grenade, including the opposite-hand half turn. Lateral motion cannot arm.
 	inline hands::vec pin_slide(hands::vec start,hands::vec tracked,float units)noexcept

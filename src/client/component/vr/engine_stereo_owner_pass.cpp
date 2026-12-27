@@ -7,6 +7,8 @@
 #include "diagnostics.hpp"
 #include "region_capture.hpp"
 #include "native_post_aa.hpp"
+#include "dlss_inputs.hpp"
+#include "dlss_neural.hpp"
 #include "engine_scene_job_capture.hpp"
 #include "engine_scene_completion.hpp"
 
@@ -1320,6 +1322,7 @@ namespace vr::engine_stereo_owner_pass
 		}
 		if(!output.auxiliary.valid) output.auxiliary_history.valid=false;
 		active_transaction = &output;
+		engine_stereo_dynamic_arena::begin_pair_validation();
 		region_admission.finish(1);
 		return true;
 	}
@@ -1902,11 +1905,15 @@ namespace vr::engine_stereo_owner_pass
 				!supports_display_source(display_description) ? "descriptor" :
 				display_description.Width != description.Width ||
 				display_description.Height != description.Height ? "extent" : nullptr;
+			const bool preserve_depth = active.auxiliary.valid ||
+				(eye < 2 && (dlss_inputs::wanted() || dlss_neural::wanted())) ||
+				eye_composition::scene_depth_needed();
 			if (!display_error && (!display_transform ||
 				!display_transform(const_cast<std::uint8_t*>(record), route,
 					{active.records.pair_id, active.device_generation, eye,
 						active.temporal_history.seeded ||
-						(eye == auxiliary_scene::view_index && active.auxiliary_reset)})))
+						(eye == auxiliary_scene::view_index && active.auxiliary_reset),
+						preserve_depth})))
 				display_error = "destination_route";
 			if (display_error)
 			{
@@ -1926,6 +1933,9 @@ namespace vr::engine_stereo_owner_pass
 			// before the next eye reuses it; consumers may depth-test, never write.
 			std::memcpy(&composition.scene_depth,reinterpret_cast<const void*>(native_render_contract::target_registry_base+
 				4*native_render_contract::target_registry_stride+2*sizeof(void*)),sizeof(composition.scene_depth));
+			// DLSS: rebuild this eye's depth + motion vectors before the next eye reuses the scene depth.
+			if (eye<2) dlss_inputs::capture(active.context.Get(),active.device_generation,active.records.pair_id,eye,
+				active.claim.views,composition.scene_depth);
 			if (eye==auxiliary_scene::view_index)
 			{
 				auto observed=diagnostics::screen::observation(composition,active.claim.views.screen_scope_epoch?active.claim.views.screen_scope_epoch:active.claim.views.weapon_display_epoch,GetTickCount64());
@@ -2055,6 +2065,10 @@ namespace vr::engine_stereo_owner_pass
 	void end(transaction& active) noexcept
 	{
 		if (!active) return;
+		const auto validation_exit = gsl::finally([]() noexcept
+		{
+			engine_stereo_dynamic_arena::end_pair_validation();
+		});
 		if (GetCurrentThreadId() == active.owner_thread_id) active.light_views.restore();
 		if(GetCurrentThreadId()==active.owner_thread_id)active.thermal_world_lease.restore();
 		if(active.failed) active.auxiliary_history.valid=false;

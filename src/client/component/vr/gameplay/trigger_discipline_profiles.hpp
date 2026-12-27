@@ -1,6 +1,7 @@
 #pragma once
 #include "hands/pose_solver.hpp"
 #include <string_view>
+#include <utility>
 
 namespace vr::gameplay::hands::trigger_index
 {
@@ -58,10 +59,23 @@ namespace vr::gameplay::hands::trigger_index
 		{"ranger", {{{{1.f, -0.01520f, -0.06557f}, 0.35136f}, {{1.f, 0.02129f, 0.06319f}, 0.29978f}}}},
 		{"m79", {{{{1.f, -0.22999f, -0.05565f}, 0.39998f}, {{1.f, 0.22998f, -0.05469f}, 0.39999f}}}},
 	}};
+	// MWR port: mwr_rebase::adopt renames the shared recipes (mwr_*), so the
+	// original gun-local fits never matched and the index finger never left the
+	// trigger. Map each MWR id to the original recipe it was adopted from
+	// (mwr_shared.hpp); MWR-only receivers use the closest original fit.
+	inline constexpr std::array<std::pair<std::string_view, std::string_view>, 20> mwr_sources{{
+		{"mwr_m16", "m16"}, {"mwr_m4", "m4"}, {"mwr_ak47", "ak47"}, {"mwr_ak74u", "ak47"},
+		{"mwr_mp5", "mp5"}, {"mwr_mp5_wet", "mp5"}, {"mwr_g3", "mp5"}, {"mwr_m14", "m14ebr"},
+		{"mwr_m14_ghillie", "m14ebr"}, {"mwr_saw", "m240"}, {"mwr_skorpion", "pp2000"}, {"mwr_uzi", "miniuzi"},
+		{"mwr_dragunov", "dragunov"}, {"mwr_colt45", "m1911"}, {"mwr_usp", "usp"}, {"mwr_beretta", "m9"},
+		{"mwr_deserteagle", "de50"}, {"mwr_rpd", "rpd"}, {"mwr_p90", "p90"}, {"mwr_r700", "cheytac"},
+	}};
 	inline const profile* find(std::string_view id) noexcept
 	{
 		// The designator uses the translated native USP wrist/finger fit.
 		if(id=="laserdesignator")id="usp";
+		if(id=="g36c")id="m4";
+		for (const auto& [mwr, source] : mwr_sources) if (mwr == id) { id = source; break; }
 		for (const auto& value : profiles) if (value.id == id) return &value;
 		return nullptr;
 	}

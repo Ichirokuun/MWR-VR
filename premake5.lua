@@ -193,6 +193,10 @@ includedirs {"%{wks.location}/deps/webview2/include", "%{wks.location}/launcher-
 resincludedirs {"$(ProjectDir)launcher-ui"}
 libdirs {"%{wks.location}/deps/webview2/lib"}
 links {"WebView2LoaderStatic", "ole32", "shlwapi", "version", "dwmapi"}
+-- NVIDIA DLSS (NGX, D3D11, static CRT): headers/lib live beside the repo in ext/dlss; nvngx_dlss.dll ships next to the exe.
+includedirs {"%{wks.location}/../../ext/dlss/include"}
+libdirs {"%{wks.location}/../../ext/dlss/lib"}
+links {"nvsdk_ngx_s"}
 
 -- Keep the Unicode CASC API isolated from the legacy game's ANSI PCH.
 filter "files:src/client/launcher/game_language.cpp"

@@ -7,6 +7,8 @@
 #include "native_viewmodel_policy.hpp"
 #include "native_hide_tags.hpp"
 #include "empty_hands_native.hpp"
+#include "body_item_display.hpp"
+#include "campaign/scripted_sequences.hpp"
 #include "view_aimed_weapon.hpp"
 #include "barrett_gun.hpp"
 #include "turret_hands.hpp"
@@ -125,6 +127,7 @@ namespace vr::gameplay::hands::empty_native
 		std::atomic<game::XModel*> prepared_hands{};
 		std::atomic<const void*> prepared_bind{};
 		std::atomic_uint64_t weapon_builds{}, weapon_submissions{}, weapon_rejections{};
+		std::array<std::atomic_uint64_t,3> weapon_reject_reason{}; // slot/gun/hands, visibility bind, skeleton solve
 		controller_input::clock::time_point prepare_attempt{};
 		game::XModel* attempted_hands{};
 		std::atomic<const void*> published_object{};
@@ -290,15 +293,47 @@ namespace vr::gameplay::hands::empty_native
 				}
 			}
 		}
+		// Fresh magazines come from either waist; mark the one the pistol holster is not on.
+		void publish_magazine_marker(const head_pose_bridge::spatial_frame& spatial,const head_pose_bridge::spatial_frame& slot_frame,
+			bool has_left_waist,bool has_right_waist)
+		{
+			const auto holsters=weapons::carry::locate_holsters(spatial);
+			if((has_left_waist && has_right_waist) || !holsters.valid || !sequences::chest_equipment_visible())
+			{body_item_display::clear_slot(body_item_display::slot_id::magazine);return;}
+			// Pistol drawn: its empty holster is on the configured side (right by default).
+			const auto* side=game::Dvar_FindVar("vr_pistolHolsterSide");
+			const bool pistol_left=has_left_waist || (!has_right_waist && side && side->current.integer==1);
+			body_item_display::publish_slot(body_item_display::slot_id::magazine,body_item_display::icon_kind::magazine,
+				holsters.centers[pistol_left?1:0],slot_frame.head_yaw_axis[1],slot_frame.units_per_meter);
+		}
 		void add_owned(const head_pose_bridge::spatial_frame& spatial,bool include_held)
 		{
 			const auto held=weapons::carry::visible_instances(include_held);
 			retire_inactive_owned(&held);
+			const auto slot_frame=head_pose_bridge::body_slots_frame(spatial);
+			bool has_left_waist{},has_right_waist{};
 			for (const auto& carried:held)
 			{
 				if (!carried.id || !carried.id.weapon || carried.id.weapon>=512) continue;
 				const bool stowed=weapons::carry::visible_storage(carried.at);
-				if(stowed && !weapons::carry::stored_scene(carried.id).item.id)continue;
+				if(stowed)
+				{
+					const auto storage=weapons::carry::stored_scene(carried.id);
+					if(!storage.item.id)continue;
+					const auto hs=weapons::carry::locate_holsters(spatial,storage.layout);
+					if(hs.valid)
+					{
+						const bool is_left=carried.at==weapons::carry::location::left_waist;
+						if(is_left)has_left_waist=true;else has_right_waist=true;
+						body_item_display::publish_slot(
+							is_left?body_item_display::slot_id::left_waist:body_item_display::slot_id::right_waist,
+							body_item_display::icon_kind::weapon,
+							hs.centers[is_left?0:1],
+							slot_frame.head_yaw_axis[1],
+							slot_frame.units_per_meter);
+					}
+					if(!body_item_display::show_real_items())continue;
+				}
 				weapon_resource* slot=nullptr;
 				for (auto& v:weapon_objects) if (v.weapon.load()==carried.id.weapon && v.instance.load()==carried.id.generation) {slot=&v;break;}
 				if (!slot) for (auto& v:weapon_objects)
@@ -309,7 +344,7 @@ namespace vr::gameplay::hands::empty_native
 				const auto* def=game::weapon_defs[carried.id.weapon];
 				auto* gun=def && def->gunModel ? def->gunModel[0] : nullptr;
 				auto* hands=prepared_hands.load();
-				if (!slot || !hands || !valid_gun(gun,hands->numBones)) {++weapon_rejections;continue;}
+				if (!slot || !hands || !valid_gun(gun,hands->numBones)) {++weapon_rejections;++weapon_reject_reason[0];continue;}
 				auto& v=*slot;
 				if (!v.created || v.hands!=hands || v.gun!=gun || v.hands_bind!=hands->baseMat || v.gun_bind!=gun->baseMat)
 				{
@@ -333,7 +368,7 @@ namespace vr::gameplay::hands::empty_native
 				if (v.visibility_weapon!=carried.id.weapon)
 				{
 					if (!weapons::viewmodel_visibility::ready(weapons::part_visibility::surface) || !bind_visibility(v,*def))
-					{v.visible=false;++weapon_rejections;continue;}
+					{v.visible=false;++weapon_rejections;++weapon_reject_reason[1];continue;}
 					v.visibility_weapon=carried.id.weapon;
 				}
 				v.pose.previous_origin=v.visible ? v.pose.origin : spatial.head_position;
@@ -351,7 +386,7 @@ namespace vr::gameplay::hands::empty_native
 				std::uint32_t epoch{}; std::memcpy(&epoch,v.object.bytes.data()+0xb0,sizeof(epoch));
 				const bool solved=matrices && v.matrices.load()==matrices && v.epoch.load()==epoch;
 				utils::hook::invoke<void>(unlock_object,&v.object);
-				if (!solved) {v.visible=false;++weapon_rejections;continue;}
+				if (!solved) {v.visible=false;++weapon_rejections;++weapon_reject_reason[2];continue;}
 				const unsigned entity=stowed ? stored_scene_begin+unsigned(slot-weapon_objects.data()) :
 					scene_entity-unsigned(carried.owner.holding_hand());
 				// Storage owns an ordinary world-depth skeleton, never hand/firing authority.
@@ -360,6 +395,9 @@ namespace vr::gameplay::hands::empty_native
 				else submit_hook.invoke<void>(&v.object,&v.pose,entity,0x1000800,light.data(),0.f,0,0);
 				v.visible=true; ++weapon_submissions;
 			}
+			if(!has_left_waist)body_item_display::clear_slot(body_item_display::slot_id::left_waist);
+			if(!has_right_waist)body_item_display::clear_slot(body_item_display::slot_id::right_waist);
+			publish_magazine_marker(spatial,slot_frame,has_left_waist,has_right_waist);
 		}
 		void submit(void* obj,void* placement,unsigned entity,unsigned flags,const float* light,float scale,int a,int b)
 		{
@@ -499,7 +537,7 @@ namespace vr::gameplay::hands::empty_native
 		out << "empty_hands installed=" << installed << " builds=" << builds << " retired=" << retired
 			<< " submitted=" << submitted << " rejected=" << rejected << " state=" << reason.load() << '\n';
 		out << "owned_viewmodels prepared=" << bool(prepared_hands.load()) << " builds=" << weapon_builds
-			<< " submitted=" << weapon_submissions << " rejected=" << weapon_rejections << " legacy_firearms_suppressed=" << suppressed_firearms << '\n';
+			<< " submitted=" << weapon_submissions << " rejected=" << weapon_rejections << " (slot/gun=" << weapon_reject_reason[0] << " visibility=" << weapon_reject_reason[1] << " solve=" << weapon_reject_reason[2] << ")" << " legacy_firearms_suppressed=" << suppressed_firearms << '\n';
 		out << scene_models::hand_visibility_status();
 		for (const auto& v:weapon_objects) out << "owned_object=" << &v.object << " weapon=" << v.weapon
 			<< " instance=" << v.instance << " resource=" << v.generation << " epoch=" << v.epoch << " location=" << int(v.location.load()) << '\n';

@@ -6,6 +6,7 @@
 #include "native_weapon_read.hpp"
 #include "native_scripted_control.hpp"
 #include "trainer_policy.hpp"
+#include "tutorial_notify.hpp"
 #include "component/scheduler_context.hpp"
 #include "game/game.hpp"
 #include "game/scripting/entity.hpp"
@@ -32,11 +33,14 @@ namespace vr::gameplay::melee::native
 		{
 			if (kind!=tool::knife || number<=0 || number>=3998) return false;
 			const auto* map=game::Dvar_FindVar("mapname");
-			if (!map || !map->current.string || std::string_view(map->current.string)!="trainer") return false;
+			if (!map || !map->current.string) return false;
+			const std::string_view map_name{map->current.string};
+			if (map_name!="trainer" && map_name!="killhouse") return false;
 			const auto* e=&game::g_entities[number];
 			if (!read<std::uint8_t>(e,0xbc) || !read<std::uint8_t>(e,0x149) || !e->script_classname) return false;
 			const auto* classname=game::SL_ConvertToString(e->script_classname);
 			if (!classname || std::string_view(classname)!="script_model") return false;
+			if (map_name=="killhouse") return true;
 			try
 			{
 				const scripting::entity target{game::scr_entref_t{static_cast<unsigned short>(number),0}};
@@ -145,7 +149,9 @@ namespace vr::gameplay::melee::native
 		// Native melee sends a separate contact event before G_Damage. That
 		// event owns weapon-specific impact audio/FX; G_Damage alone never sends it.
 		// Use the physical contact, not the stock forward search/auto-lunge.
-		if (false && (bladed(kind) || kind==tool::shield)) // MWR: H2 event numbers not rebound.
+		constexpr bool mwr_melee_events_rebound = false;
+		if constexpr (mwr_melee_events_rebound)
+		if (bladed(kind) || kind==tool::shield) // MWR: H2 event numbers not rebound.
 		{
 			const auto* ps=reinterpret_cast<const game::playerState_s*>(player->client);
 			if (ps && events::valid_weapon_hit(target->s.entityNum,player->s.entityNum,weapon))
@@ -160,6 +166,7 @@ namespace vr::gameplay::melee::native
 		// result; never subtract health or force an AI animation from the adapter.
 		utils::hook::invoke<void>(0x140296C30,target,player,player,contact.direction.data(),contact.point.data(),amount,0,8u,
 			weapon,false,0u,int(contact.hit_location),contact.model_index,contact.part_name);
+		tutorial_notify::signal_melee();
 		// Trainer script models consume the native damage notification, not HP
 		// loss. Their listener owns scoring, civilian penalties and target reset.
 		if (!contact.flesh) return amount;
@@ -172,7 +179,8 @@ namespace vr::gameplay::melee::native
 		// Stock EV_MELEE_BLOOD reselects the current firearm and requires a
 		// tag_knife_fx on its flat viewmodel; sending it too duplicates USP hits.
 		// Shield retains its existing native event behavior.
-		if (false && kind==tool::shield && accepted>0 && player->client && read<void*>(target,0x120))
+		if constexpr (mwr_melee_events_rebound)
+		if (kind==tool::shield && accepted>0 && player->client && read<void*>(target,0x120))
 		{utils::hook::invoke<void>(0x140515fa0,player,events::blood,0);++shield_blood_events;}
 		return accepted;
 	}

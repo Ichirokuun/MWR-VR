@@ -163,6 +163,48 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 			error = "texture blit requires separate source/output on the same immediate-context device";
 			return false;
 		}
+		const float effective_dim = std::isfinite(dim) ? std::clamp(dim, 0.f, 1.f) : 0.f;
+		if (format == encoding::linear && effective_dim <= 0.f)
+		{
+			Microsoft::WRL::ComPtr<ID3D11Texture2D> target_texture;
+			if (SUCCEEDED(target.As(&target_texture)))
+			{
+				D3D11_TEXTURE2D_DESC src_desc{}, dst_desc{};
+				source->GetDesc(&src_desc);
+				target_texture->GetDesc(&dst_desc);
+				D3D11_RENDER_TARGET_VIEW_DESC rtv_desc{};
+				destination->GetDesc(&rtv_desc);
+				const bool formats_copy_compatible =
+				    (src_desc.Format == dst_desc.Format &&
+				     (rtv_desc.Format == src_desc.Format || rtv_desc.Format == DXGI_FORMAT_UNKNOWN)) ||
+				    ((src_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+				      src_desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS) &&
+				     (dst_desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS ||
+				      dst_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) &&
+				     rtv_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) ||
+				    (src_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT &&
+				     dst_desc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS &&
+				     rtv_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+				if (src_desc.Width == width && src_desc.Height == height &&
+				    dst_desc.Width == width && dst_desc.Height == height &&
+				    formats_copy_compatible &&
+				    src_desc.MipLevels == 1 && dst_desc.MipLevels == 1 &&
+				    src_desc.ArraySize == 1 && dst_desc.ArraySize == 1 &&
+				    src_desc.SampleDesc.Count == 1 && dst_desc.SampleDesc.Count == 1 &&
+				    rtv_desc.ViewDimension == D3D11_RTV_DIMENSION_TEXTURE2D &&
+				    rtv_desc.Texture2D.MipSlice == 0)
+				{
+					const auto queue = d3d11::acquire_gpu_queue_interop();
+					graphics.context->CopyResource(target_texture.Get(), source);
+					if (FAILED(graphics.device->GetDeviceRemovedReason()))
+					{
+						error = "texture blit device was removed";
+						return false;
+					}
+					return true;
+				}
+			}
+		}
 		if (!ensure(graphics.device.Get(), error))
 			return false;
 		cached_source* cached = nullptr;
@@ -185,6 +227,8 @@ float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 			}
 			D3D11_SHADER_RESOURCE_VIEW_DESC view{};
 			view.Format = description.Format;
+			if (view.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS)
+				view.Format = (format == encoding::linear) ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
 			if (format != encoding::linear)
 			{
 				if (view.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)

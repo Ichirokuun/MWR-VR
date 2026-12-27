@@ -21,6 +21,12 @@
 #include "pose_filter.hpp"
 #include "legacy_controller_pose.hpp"
 #include "engine_scene_resolution.hpp"
+#include "fsr_upscaler.hpp"
+#include "dlss_upscaler.hpp"
+#include "dlss_inputs.hpp"
+#include "dlss_neural.hpp"
+#include "game/game.hpp"
+#include "settings.hpp"
 #include "movie_presentation.hpp"
 #include "presentation_options.hpp"
 #include "gunship_cabin.hpp"
@@ -194,6 +200,20 @@ namespace vr::openxr
 
 		menu_layers menus_;
 		texture_blit::renderer blit_;
+		fsr_upscaler::renderer fsr_;
+		bool upscaler_active_{};
+		// DLSS: scene-extent inputs come from dlss_inputs; one temporal output image per eye.
+		dlss_upscaler::renderer dlss_;
+		bool dlss_active_{};
+		std::array<Microsoft::WRL::ComPtr<ID3D11Texture2D>, 2> dlss_output_{};
+		std::array<unsigned, 2> dlss_output_extent_{};
+		std::array<std::uint64_t, 2> dlss_last_pair_{};
+		bool dlss_error_reported_{};
+		// DLSS 5 neural rendering: same-resolution post pass on the scene image (vr_neuralRendering).
+		dlss_neural::renderer neural_;
+		std::array<std::uint64_t, 2> neural_last_pair_{};
+		bool neural_error_reported_{};
+		bool neural_reported_ok_{};
 		// MWR AC-130: the native flat frame on a fire-control station screen.
 		gunship_cabin::renderer cabin_;
 		gunship_cabin::anchor cabin_anchor_;
@@ -687,8 +707,19 @@ namespace vr::openxr
 				    return std::strcmp(e.extensionName, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME) ==
 				           0;
 			    });
-			const char* enabled_extensions[]{graphics_extension,
-			                                 XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME};
+			const bool local_floor_supported = std::ranges::any_of(
+			    extensions,
+			    [](const auto& e) {
+				    return std::strcmp(e.extensionName, XR_EXT_LOCAL_FLOOR_EXTENSION_NAME) == 0;
+			    });
+			local_floor_supported_ = local_floor_supported;
+			const char* enabled_extensions[3]{};
+			std::uint32_t enabled_extension_count = 0;
+			enabled_extensions[enabled_extension_count++] = graphics_extension;
+			if (cylinder_supported_)
+				enabled_extensions[enabled_extension_count++] = XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME;
+			if (local_floor_supported_)
+				enabled_extensions[enabled_extension_count++] = XR_EXT_LOCAL_FLOOR_EXTENSION_NAME;
 			XrInstanceCreateInfo instance_info{XR_TYPE_INSTANCE_CREATE_INFO};
 			// Runtimes key per-app settings and quirks on this name: keep the
 			// original identity across the MWR VR display rename.
@@ -697,7 +728,7 @@ namespace vr::openxr
 			strcpy_s(instance_info.applicationInfo.engineName, "Overlord");
 			instance_info.applicationInfo.engineVersion = 1;
 			instance_info.applicationInfo.apiVersion = requested_api_version;
-			instance_info.enabledExtensionCount = cylinder_supported_ ? 2 : 1;
+			instance_info.enabledExtensionCount = enabled_extension_count;
 			instance_info.enabledExtensionNames = enabled_extensions;
 			result = dispatch_.create_instance(&instance_info, &instance_);
 			// MWR (user report "Failed loading layer information"): a broken
@@ -907,9 +938,21 @@ namespace vr::openxr
 				return false;
 			}
 			// Optional floor reference for the height measurement (vr_measure_height).
-			space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-			if (XR_FAILED(dispatch_.create_reference_space(session_, &space_info, &stage_space_)))
-				stage_space_ = XR_NULL_HANDLE;
+			// Prefer XR_EXT_local_floor when supported (handles stationary/VDXR setups
+			// where STAGE may be uncalibrated or offset), falling back to STAGE.
+			stage_space_ = XR_NULL_HANDLE;
+			if (local_floor_supported_)
+			{
+				space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR_EXT;
+				if (XR_FAILED(dispatch_.create_reference_space(session_, &space_info, &stage_space_)))
+					stage_space_ = XR_NULL_HANDLE;
+			}
+			if (stage_space_ == XR_NULL_HANDLE)
+			{
+				space_info.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+				if (XR_FAILED(dispatch_.create_reference_space(session_, &space_info, &stage_space_)))
+					stage_space_ = XR_NULL_HANDLE;
+			}
 
 			publish_progress_locked("swapchains", "xrEnumerateSwapchainFormats(count)");
 			std::uint32_t format_count{};
@@ -980,8 +1023,29 @@ namespace vr::openxr
 			}
 			status_.recommended_eye_width = width;
 			status_.recommended_eye_height = height;
+			// The engine renders at render_scale of the eye size when an upscaler is selected;
+			// render_eye() then upscales the scene into the full-size eye image.
+			unsigned scene_width = width, scene_height = height;
+			upscaler_active_ = false;
+			dlss_active_ = false;
+			if (const auto* mode = game::Dvar_FindVar(settings::upscaler.name); mode && mode->current.integer >= 1)
+			{
+				const auto* scale = game::Dvar_FindVar(settings::render_scale.name);
+				const float percent = scale ? std::clamp(scale->current.value, settings::render_scale.min, settings::render_scale.max)
+				                            : settings::render_scale.default_value;
+				if (percent < 99.5f)
+				{
+					scene_width = (std::max)(320u, unsigned(std::lround(width * percent / 100.f)) & ~1u);
+					scene_height = (std::max)(320u, unsigned(std::lround(height * percent / 100.f)) & ~1u);
+					upscaler_active_ = scene_width < width || scene_height < height;
+				}
+				// DLSS also runs at full size (DLAA).
+				dlss_active_ = mode->current.integer == 2;
+			}
+			status_.upscaler_scene_width = scene_width;
+			status_.upscaler_scene_height = scene_height;
 			if (status_.requested_scene_mode == scene_mode::engine_stereo &&
-			    !engine_scene_resolution::request({width, height}, error))
+			    !engine_scene_resolution::request({scene_width, scene_height}, error))
 			{
 				status_.native_renderer_error = error;
 				fail(runtime_state::fatal_for_vr, error.c_str(), XR_ERROR_RUNTIME_FAILURE);
@@ -1230,6 +1294,11 @@ namespace vr::openxr
 			if (status_.native_renderer_ready)
 				native_render_session::active().invalidate(status_.device_generation);
 			blit_.reset();
+			fsr_.reset();
+			dlss_.reset();
+			neural_.reset();
+			dlss_output_ = {};
+			dlss_inputs::invalidate();
 			status_.native_renderer_ready = false;
 			status_.submission_on_game_device = false;
 			graphics_ = {};
@@ -1477,23 +1546,28 @@ namespace vr::openxr
 			}
 			if (proof.generation != graphics_.generation ||
 			    proof.context != reinterpret_cast<std::uintptr_t>(graphics_.context.Get()) ||
-			    proof.owner_thread != GetCurrentThreadId() || proof.source.Width != eyes_[0].width ||
-			    proof.source.Height != eyes_[0].height)
+			    proof.owner_thread != GetCurrentThreadId() || proof.source.Width != (upscaler_active_ ? status_.upscaler_scene_width : eyes_[0].width) ||
+			    proof.source.Height != (upscaler_active_ ? status_.upscaler_scene_height : eyes_[0].height))
 			{
 				return fail(runtime_state::fatal_for_vr,
 				            "native OpenXR content proof device/owner mismatch",
 				            XR_ERROR_GRAPHICS_DEVICE_INVALID);
 			}
+			const auto desired_ring_format =
+			    (!dlss_active_ && !upscaler_active_ && !dlss_neural::wanted() &&
+			     color_format_ == std::int64_t(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))
+			        ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+			        : DXGI_FORMAT_R16G16B16A16_FLOAT;
 			const auto ring = native_render_session::active().get_status();
 			if (!ring.available || ring.device_generation != graphics_.generation ||
 			    ring.width != proof.source.Width || ring.height != proof.source.Height ||
-			    ring.format != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+			    ring.format != static_cast<std::uint32_t>(desired_ring_format) ||
 			    ring.source_format != std::uint32_t(proof.source.Format))
 			{
 				std::string error;
 				if ((ring.available && !native_render_session::active().suspend_acquisition()) ||
 				    !native_render_session::active().ensure_copy_ring(
-				        graphics_, proof.source, DXGI_FORMAT_R16G16B16A16_FLOAT, error))
+				        graphics_, proof.source, desired_ring_format, error))
 				{
 					status_.native_renderer_error = error;
 					return fail(
@@ -1755,12 +1829,129 @@ namespace vr::openxr
 			++status_.frame_context_prepare_count;
 			return true;
 		}
-		bool render_eye(eye_swapchain& eye,
-		                unsigned index,
-		                ID3D11Texture2D* source,
-		                eye_content content,
-		                XrResult& result,
-		                std::string& error)
+		// DLSS 5 neural pass over the scene image; returns the neural output, or the unchanged source when it cannot run.
+		ID3D11Texture2D* neural_pass(const unsigned index, ID3D11Texture2D* const source)
+		{
+			dlss_inputs::frame inputs;
+			if (!source || !dlss_inputs::take(prediction_.pair, index, inputs)) return source;
+			D3D11_TEXTURE2D_DESC desc{};
+			source->GetDesc(&desc);
+			if (desc.Width != inputs.width || desc.Height != inputs.height) return source;
+			const dlss_neural::renderer::request request{
+			    .graphics = graphics_,
+			    .eye = index,
+			    .color = source,
+			    .depth = inputs.depth.Get(),
+			    .motion = inputs.motion.Get(),
+			    .width = desc.Width,
+			    .height = desc.Height,
+			    .reset = inputs.reset || neural_last_pair_[index] + 8 < prediction_.pair};
+			neural_last_pair_[index] = prediction_.pair;
+			std::string error;
+			ID3D11Texture2D* output{};
+			{
+				const auto queue = d3d11::acquire_gpu_queue_interop();
+				output = neural_.evaluate(request, error);
+			}
+			if (output)
+			{
+				if (!neural_reported_ok_)
+				{
+					console::info("[DLSS-NR] neural pass active (%ux%u)\n", desc.Width, desc.Height);
+					neural_reported_ok_ = true;
+				}
+				return output;
+			}
+			if (!neural_error_reported_)
+			{
+				console::warn("[DLSS-NR] neural pass skipped: %s\n", error.c_str());
+				neural_error_reported_ = true;
+			}
+			return source;
+		}
+		// DLSS evaluation + presentation into the eye swapchain image. False falls back to the plain blit.
+		bool draw_dlss(eye_swapchain& eye, const unsigned index, ID3D11Texture2D* const source, std::string& error)
+		{
+			error.clear();
+			const auto fall_back = [&](const char* reason)
+			{
+				if (!dlss_error_reported_)
+				{
+					console::warn("[DLSS] falling back to plain scaling: %s\n", reason);
+					dlss_error_reported_ = true;
+				}
+				status_.dlss_error = reason;
+				error.clear();
+				return false;
+			};
+			dlss_inputs::frame inputs;
+			if (!source || !dlss_inputs::take(prediction_.pair, index, inputs)) return fall_back("scene inputs not captured yet");
+			D3D11_TEXTURE2D_DESC color{};
+			source->GetDesc(&color);
+			if (color.Width != inputs.width || color.Height != inputs.height) return fall_back("scene extent mismatch");
+			auto& output = dlss_output_[index];
+			bool fresh = false;
+			if (!output || dlss_output_extent_[index] != (eye.width ^ (eye.height << 16)))
+			{
+				D3D11_TEXTURE2D_DESC desc{};
+				desc.Width = eye.width;
+				desc.Height = eye.height;
+				desc.MipLevels = desc.ArraySize = 1;
+				desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+				desc.SampleDesc.Count = 1;
+				desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+				output.Reset();
+				if (FAILED(graphics_.device->CreateTexture2D(&desc, nullptr, &output))) return fall_back("output image creation");
+				dlss_output_extent_[index] = eye.width ^ (eye.height << 16);
+				fresh = true;
+			}
+			const auto* flags_dvar = game::Dvar_FindVar("vr_dlssFlip");
+			const int flags = flags_dvar ? flags_dvar->current.integer : 2;
+			const float jitter_sign = (flags & 8) ? -1.f : 1.f;
+			const dlss_upscaler::renderer::request request{
+			    .graphics = graphics_,
+			    .eye = index,
+			    .color = source,
+			    .depth = inputs.depth.Get(),
+			    .motion = inputs.motion.Get(),
+			    .output = output.Get(),
+			    .in_width = color.Width,
+			    .in_height = color.Height,
+			    .out_width = eye.width,
+			    .out_height = eye.height,
+			    .jitter_x = inputs.jitter.x * jitter_sign,
+			    .jitter_y = inputs.jitter.y * jitter_sign,
+			    .mv_scale_x = 1.f,
+			    .mv_scale_y = 1.f,
+			    .sharpness = 0.f,
+			    .reset = fresh || inputs.reset || dlss_last_pair_[index] + 8 < prediction_.pair};
+			dlss_last_pair_[index] = prediction_.pair;
+			{
+				const auto queue = d3d11::acquire_gpu_queue_interop();
+				if (!dlss_.evaluate(request, error))
+				{
+					const std::string reason = error;
+					return fall_back(reason.c_str());
+				}
+			}
+			const texture_blit::renderer::draw_request transfer{
+			    .graphics = graphics_,
+			    .source = output.Get(),
+			    .destination = eye.render_targets[eye.acquired_index].Get(),
+			    .width = eye.width,
+			    .height = eye.height,
+			    .source_encoding = texture_blit::encoding::linear,
+			    .dim = pause_dim_};
+			if (!blit_.draw(transfer, error)) return fall_back("output blit");
+			status_.dlss_error.clear();
+			return true;
+		}
+		bool draw_eye(eye_swapchain& eye,
+		              unsigned index,
+		              ID3D11Texture2D* source,
+		              eye_content content,
+		              XrResult& result,
+		              std::string& error)
 		{
 			if (!eye.acquired)
 			{
@@ -1784,6 +1975,9 @@ namespace vr::openxr
 				result = XR_ERROR_RUNTIME_FAILURE;
 				return false;
 			}
+			if (content != eye_content::gunship_cabin && content != eye_content::diagnostic_color && !dlss_active_ &&
+			    !upscaler_active_ && dlss_neural::wanted())
+				source = neural_pass(index, source);
 			if (content == eye_content::gunship_cabin)
 			{
 				const auto& v = prediction_.views[index];
@@ -1805,6 +1999,27 @@ namespace vr::openxr
 				const auto queue = d3d11::acquire_gpu_queue_interop();
 				graphics_.context->ClearRenderTargetView(eye.render_targets[eye.acquired_index].Get(), color);
 			}
+			else if (dlss_active_ && draw_dlss(eye, index, source, error))
+			{
+			}
+			else if (upscaler_active_)
+			{
+				const auto* sharpness = game::Dvar_FindVar(settings::upscaler_sharpness.name);
+				const float percent = sharpness ? sharpness->current.value : settings::upscaler_sharpness.default_value;
+				const fsr_upscaler::renderer::draw_request upscale{
+				    .graphics = graphics_,
+				    .source = source,
+				    .destination = eye.render_targets[eye.acquired_index].Get(),
+				    .width = eye.width,
+				    .height = eye.height,
+				    .sharpness = 2.f * (1.f - std::clamp(percent, 0.f, 100.f) / 100.f),
+				    .dim = pause_dim_};
+				if (!fsr_.draw(upscale, error))
+				{
+					result = XR_ERROR_RUNTIME_FAILURE;
+					return false;
+				}
+			}
 			else
 			{
 				const texture_blit::renderer::draw_request transfer{
@@ -1821,20 +2036,53 @@ namespace vr::openxr
 					return false;
 				}
 			}
+			return true;
+		}
+		bool render_eye_pair(ID3D11Texture2D* const left_source,
+		                     ID3D11Texture2D* const right_source,
+		                     const eye_content content,
+		                     XrResult& result,
+		                     std::string& error)
+		{
+			ID3D11Texture2D* const sources[2]{left_source, right_source};
+			for (unsigned eye = 0; eye < 2; ++eye)
+				if (!draw_eye(eyes_[eye], eye, sources[eye], content, result, error))
+					return false;
+			if (vulkan_)
 			{
-				const auto queue = d3d11::acquire_gpu_queue_interop();
-				graphics_.context->Flush();
+				// Batch both swapchain releases under a single DXVK CS-thread flush
+				// and submission-queue lock (skipping redundant D3D11 Flush() calls).
+				const std::array<XrSwapchain, 2> handles{eyes_[0].handle, eyes_[1].handle};
+				result = openxr::vulkan::release_swapchains(handles.data(), handles.size());
+				if (XR_FAILED(result))
+				{
+					error = "xrReleaseSwapchainImage";
+					return false;
+				}
 			}
-			const XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-			result = dispatch_.release_swapchain_image(eye.handle, &release);
-			if (XR_FAILED(result))
+			else
 			{
-				error = "xrReleaseSwapchainImage";
-				return false;
+				{
+					const auto queue = d3d11::acquire_gpu_queue_interop();
+					graphics_.context->Flush();
+				}
+				const XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+				for (unsigned eye = 0; eye < 2; ++eye)
+				{
+					result = dispatch_.release_swapchain_image(eyes_[eye].handle, &release);
+					if (XR_FAILED(result))
+					{
+						error = "xrReleaseSwapchainImage";
+						return false;
+					}
+				}
 			}
-			eye.acquired = eye.waited = false;
-			++status_.eyes[index].released;
-			++status_.compositor_render_count;
+			for (unsigned eye = 0; eye < 2; ++eye)
+			{
+				eyes_[eye].acquired = eyes_[eye].waited = false;
+				++status_.eyes[eye].released;
+				++status_.compositor_render_count;
+			}
 			return true;
 		}
 		bool frame_failure(const char* operation, XrResult result)
@@ -1872,9 +2120,8 @@ namespace vr::openxr
 				return false;
 			XrResult result{};
 			std::string error;
-			for (unsigned eye = 0; eye < 2; ++eye)
-				if (!render_eye(eyes_[eye], eye, nullptr, eye_content::diagnostic_color, result, error))
-					return frame_failure(error.empty() ? "OpenXR eye render" : error.c_str(), result);
+			if (!render_eye_pair(nullptr, nullptr, eye_content::diagnostic_color, result, error))
+				return frame_failure(error.empty() ? "OpenXR eye render" : error.c_str(), result);
 			return finish_prediction(world_submission::include);
 		}
 		bool complete_native(IDXGISwapChain* chain)
@@ -1908,14 +2155,12 @@ namespace vr::openxr
 				XrResult result{};
 				std::string error;
 				++status_.compositor_prepare_count;
-				for (unsigned eye = 0; eye < 2; ++eye)
-					if (!render_eye(eyes_[eye],
-					                eye,
-					                source[eye].color.Get(),
-					                eye_content::native_texture,
-					                result,
-					                error))
-						return frame_failure(error.empty() ? "OpenXR eye transfer" : error.c_str(), result);
+				if (!render_eye_pair(source[0].color.Get(),
+				                     source[1].color.Get(),
+				                     eye_content::native_texture,
+				                     result,
+				                     error))
+					return frame_failure(error.empty() ? "OpenXR eye transfer" : error.c_str(), result);
 				status_.last_compositor_error.clear();
 				world = true;
 			}
@@ -1940,9 +2185,8 @@ namespace vr::openxr
 				// The cabin replaces the theater quad; its screen carries the same frame.
 				XrResult result{};
 				std::string error;
-				for (unsigned eye = 0; eye < 2; ++eye)
-					if (!render_eye(eyes_[eye], eye, nullptr, eye_content::gunship_cabin, result, error))
-						return frame_failure(error.empty() ? "OpenXR gunship cabin" : error.c_str(), result);
+				if (!render_eye_pair(nullptr, nullptr, eye_content::gunship_cabin, result, error))
+					return frame_failure(error.empty() ? "OpenXR gunship cabin" : error.c_str(), result);
 				prediction_.menu_layers_ready = false;
 				world = true;
 			}
@@ -2029,6 +2273,7 @@ namespace vr::openxr
 		XrSpace local_space_{XR_NULL_HANDLE};
 		XrSpace view_space_{XR_NULL_HANDLE};
 		XrSpace stage_space_{XR_NULL_HANDLE}; // Optional; floor height only.
+		bool local_floor_supported_{};
 		std::array<eye_swapchain, 2> eyes_{};
 		std::array<engine_stereo_bridge::eye_projection, 2> projections_{};
 		std::vector<XrViewConfigurationView> view_configs_;

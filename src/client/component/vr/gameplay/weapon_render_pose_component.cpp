@@ -216,6 +216,11 @@ namespace vr::gameplay::weapon_render_pose
 		++selection_misses;
 		return false;
 	}
+	bool latest(snapshot& output, weapons::weapon_identity weapon) noexcept
+	{
+		const std::lock_guard lock(mutex);
+		return alive.load() && cache.latest(weapon, output);
+	}
 	std::string status()
 	{
 		return std::format(

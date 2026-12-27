@@ -33,9 +33,17 @@ namespace vr::gameplay::scripted_motion
 		return ps && utils::native_memory::read_bytes(&weapon_flags, reinterpret_cast<const std::byte*>(ps) + 0x390, sizeof(weapon_flags)) &&
 		       (weapon_flags & 0x80);
 	}
+	bool absolute_link(const void* const player_state) noexcept
+	{
+		if (!player_state || !game::CL_IsCgameInitialized() || view_aimed::gunship() || view_aimed::mounted()) return false;
+		std::uint8_t link_flags{};
+		return utils::native_memory::read_bytes(&link_flags,
+			static_cast<const std::byte*>(player_state) + 0x2c, sizeof(link_flags)) && (link_flags & 0x1u) != 0;
+	}
 	bool clamped_link(const void* const player_state) noexcept
 	{
 		if (!player_state || !game::CL_IsCgameInitialized() || view_aimed::gunship() || view_aimed::mounted()) return false;
+		if (absolute_link(player_state) || active()) return true;
 		const int parent = linked_parent();
 		if (parent < 0 || parent == ladders::owned_carrier()) return false;
 		const auto* ps = static_cast<const game::playerState_s*>(player_state);

@@ -146,3 +146,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## NVIDIA DLSS
+
+`nvngx_dlss.dll` and the NGX interface are (c) NVIDIA Corporation and are distributed under the NVIDIA RTX SDKs License (`licenses/NVIDIA-DLSS.txt`), not under the GPL.
+
+## AMD FidelityFX Super Resolution 1.0
+
+(c) Advanced Micro Devices, Inc., MIT License.

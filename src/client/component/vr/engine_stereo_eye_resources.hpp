@@ -172,6 +172,11 @@ namespace vr::engine_stereo_eye_resources
 	// history without ever exposing or overwriting the natural desktop image.
 	[[nodiscard]] ID3D11RenderTargetView* isolated_color_view(std::uint64_t pair_id,
 		std::uint32_t eye, std::uint32_t target_id) noexcept;
+	[[nodiscard]] ID3D11ShaderResourceView* isolated_shader_view(std::uint64_t pair_id,
+		std::uint32_t eye, std::uint32_t target_id) noexcept;
+	// Temporarily bypass immediate-context SRV hooks during sequential Z-prepass+Opaque
+	// passes when target 91's GfxImage::texture.shaderView is already swapped to the eye SRV.
+	void set_srv_hook_bypass(bool bypass) noexcept;
 	[[nodiscard]] std::uint64_t active_resource_revision(std::uint64_t pair_id,
 		std::uint32_t eye) noexcept;
 

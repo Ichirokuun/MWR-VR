@@ -71,7 +71,7 @@ namespace vr::engine_stereo_owner_pass
 		camera_model_rebase,
 	};
 
-	inline constexpr std::size_t maximum_backend_states_per_transaction = 8;
+	inline constexpr std::size_t maximum_backend_states_per_transaction = 32;
 	// Include the native scene executor's light/shadow views, not only camera views.
 	inline constexpr std::size_t maximum_dynamic_index_boundaries_per_eye = 128;
 

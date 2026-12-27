@@ -98,6 +98,11 @@ namespace vr::engine_stereo_dynamic_arena
 	[[nodiscard]] bool restore(const index_base_snapshot& saved,
 		failure& error) noexcept;
 
+	// Owner-thread pair scope: reuse verified page spans across subviews of one
+	// synchronous stereo pair so each subview does not repeat kernel page queries.
+	void begin_pair_validation() noexcept;
+	void end_pair_validation() noexcept;
+
 	[[nodiscard]] const char* to_string(failure value) noexcept;
 #ifdef H2VR_DYNAMIC_ARENA_TESTING
 	[[nodiscard]] std::uint64_t validation_queries_for_tests() noexcept;

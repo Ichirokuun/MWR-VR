@@ -40,6 +40,12 @@ float3 to_encoded(float3 x) {
                   x.g <= 0.0031308 ? x.g * 12.92 : high.g,
                   x.b <= 0.0031308 ? x.b * 12.92 : high.b);
 }
+float4 layer_ps(Vertex v) : SV_Target {
+    float4 fg = ink.Sample(linear_clamp, ink_uv.xy + v.uv*ink_uv.zw);
+    if (all(fg == 0)) discard;
+    float3 bg = to_encoded(scene.Sample(linear_clamp, v.position.xy * settings.xy));
+    return float4(to_linear(fg.rgb + bg*(1-fg.a)), 1);
+}
 float4 screen_ps(Vertex v) : SV_Target {
     float2 uv = (v.uv - canvas.xy) / canvas.zw;
     float4 fg = ink_uv; // Full-field native fade outside the projected canvas.
@@ -202,7 +208,7 @@ float4 recording_ps(Vertex v) : SV_Target {
 		static_assert(sizeof(constants) == 400);
 		struct shader_bytecode
 		{
-			Microsoft::WRL::ComPtr<ID3DBlob> vs,ps,screen_ps,ink_ps,optic_ps,recording_ps,scope_ps,mask_ps;
+			Microsoft::WRL::ComPtr<ID3DBlob> vs,ps,screen_ps,ink_ps,layer_ps,optic_ps,recording_ps,scope_ps,mask_ps;
 			bool ready{};
 			HRESULT compile_result{};
 			const char* failed_entry{"none"};
@@ -224,6 +230,7 @@ float4 recording_ps(Vertex v) : SV_Target {
 				};
 				result.ready=compile("vs","vs_5_0",result.vs) && compile("ps","ps_5_0",result.ps) &&
 					compile("screen_ps","ps_5_0",result.screen_ps) && compile("ink_ps","ps_5_0",result.ink_ps) &&
+					compile("layer_ps","ps_5_0",result.layer_ps) &&
 					compile("optic_ps","ps_5_0",result.optic_ps) && compile("recording_ps","ps_5_0",result.recording_ps) &&
 					compile("scope_ps","ps_5_0",result.scope_ps) && compile("mask_ps","ps_5_0",result.mask_ps);
 				return result;
@@ -247,6 +254,7 @@ float4 recording_ps(Vertex v) : SV_Target {
 			!checked(device->CreatePixelShader(code.ps->GetBufferPointer(),code.ps->GetBufferSize(),nullptr,&ps_),"create_panel_shader") ||
 			!checked(device->CreatePixelShader(code.screen_ps->GetBufferPointer(),code.screen_ps->GetBufferSize(),nullptr,&screen_ps_),"create_screen_shader") ||
 			!checked(device->CreatePixelShader(code.ink_ps->GetBufferPointer(),code.ink_ps->GetBufferSize(),nullptr,&ink_ps_),"create_ink_shader") ||
+			!checked(device->CreatePixelShader(code.layer_ps->GetBufferPointer(),code.layer_ps->GetBufferSize(),nullptr,&layer_ps_),"create_layer_shader") ||
 			!checked(device->CreatePixelShader(code.optic_ps->GetBufferPointer(),code.optic_ps->GetBufferSize(),nullptr,&optic_ps_),"create_optic_shader") ||
 			!checked(device->CreatePixelShader(code.recording_ps->GetBufferPointer(),code.recording_ps->GetBufferSize(),nullptr,&recording_ps_),"create_recording_shader") ||
 			!checked(device->CreateDeferredContext(0, &deferred_),"create_deferred_context")) return false;
@@ -334,41 +342,101 @@ float4 recording_ps(Vertex v) : SV_Target {
 			for (float x:layer.uv) if (!std::isfinite(x) || x<0 || x>1) return false;
 			if (layer.uv[2]<=0 || layer.uv[3]<=0 || layer.uv[0]+layer.uv[2]>1 || layer.uv[1]+layer.uv[3]>1) return false;
 		}
-		D3D11_TEXTURE2D_DESC desc{}; if (ink_copy_) ink_copy_->GetDesc(&desc);
-		if (!ink_view_ || desc.Width!=width || desc.Height!=height)
+		if (!prepare_background_copy(context, destination, width, height)) return false;
+		Microsoft::WRL::ComPtr<ID3D11Resource> output;
+		destination->GetResource(&output);
+		if (!output) return false;
+		struct visible_layer
 		{
-			ink_copy_.Reset(); ink_target_.Reset(); ink_view_.Reset(); desc={};
-			desc.Width=width; desc.Height=height; desc.ArraySize=desc.MipLevels=1;
-			desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count=1;
-			desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
-			if (FAILED(device->CreateTexture2D(&desc,nullptr,&ink_copy_)) ||
-				FAILED(device->CreateRenderTargetView(ink_copy_.Get(),nullptr,&ink_target_)) ||
-				FAILED(device->CreateShaderResourceView(ink_copy_.Get(),nullptr,&ink_view_))) return false;
+			unsigned index;
+			UINT x0, y0, x1, y1;
+		};
+		std::array<visible_layer, 64> visible{};
+		unsigned visible_count = 0;
+		for (unsigned i = 0; i < count; ++i)
+		{
+			Microsoft::WRL::ComPtr<ID3D11Resource> ink_res;
+			layers[i].ink->GetResource(&ink_res);
+			if (ink_res.Get() == output.Get()) return false;
+			float min_x = static_cast<float>(width), min_y = static_cast<float>(height);
+			float max_x = 0.f, max_y = 0.f;
+			for (const auto& v : layers[i].corners)
+			{
+				const float inv_w = 1.f / v[3];
+				const float px = (v[0] * inv_w * 0.5f + 0.5f) * static_cast<float>(width);
+				const float py = (0.5f - v[1] * inv_w * 0.5f) * static_cast<float>(height);
+				if (px < min_x) min_x = px;
+				if (px > max_x) max_x = px;
+				if (py < min_y) min_y = py;
+				if (py > max_y) max_y = py;
+			}
+			const int x0 = std::clamp(static_cast<int>(std::floor(min_x)) - 1, 0, static_cast<int>(width));
+			const int y0 = std::clamp(static_cast<int>(std::floor(min_y)) - 1, 0, static_cast<int>(height));
+			const int x1 = std::clamp(static_cast<int>(std::ceil(max_x)) + 1, 0, static_cast<int>(width));
+			const int y1 = std::clamp(static_cast<int>(std::ceil(max_y)) + 1, 0, static_cast<int>(height));
+			if (x0 >= x1 || y0 >= y1) continue;
+			visible[visible_count++] = {i, static_cast<UINT>(x0), static_cast<UINT>(y0),
+				static_cast<UINT>(x1), static_cast<UINT>(y1)};
 		}
+		if (visible_count == 0) return true;
 		const D3D11_VIEWPORT viewport{0,0,static_cast<float>(width),static_cast<float>(height),0,1};
-		const float transparent[4]{}; deferred_->ClearRenderTargetView(ink_target_.Get(),transparent);
-		auto* target=ink_target_.Get(); deferred_->OMSetRenderTargets(1,&target,nullptr);
-		deferred_->RSSetViewports(1,&viewport); deferred_->RSSetState(raster_.Get());
-		deferred_->OMSetDepthStencilState(depth_.Get(),0); deferred_->OMSetBlendState(ink_blend_.Get(),nullptr,UINT_MAX);
-		deferred_->IASetInputLayout(nullptr); deferred_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-		deferred_->VSSetShader(vs_.Get(),nullptr,0); deferred_->PSSetShader(ink_ps_.Get(),nullptr,0);
-		auto* cb=constants_.Get(); deferred_->VSSetConstantBuffers(0,1,&cb); deferred_->PSSetConstantBuffers(0,1,&cb);
-		auto* sampler=sampler_.Get(); deferred_->PSSetSamplers(0,1,&sampler);
-		for (unsigned i=0;i<count;++i)
+		unsigned cursor = 0;
+		while (cursor < visible_count)
 		{
-			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (FAILED(deferred_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))
-			{ deferred_->ClearState(); return false; }
-			const constants data{layers[i].corners,{},{},layers[i].uv};
-			std::memcpy(mapped.pData,&data,sizeof(data)); deferred_->Unmap(constants_.Get(),0);
-			deferred_->PSSetShaderResources(1,1,&layers[i].ink); deferred_->Draw(4,0);
+			unsigned batch_end = cursor + 1;
+			while (batch_end < visible_count)
+			{
+				const auto& next = visible[batch_end];
+				bool overlaps = false;
+				for (unsigned j = cursor; j < batch_end; ++j)
+				{
+					const auto& prev = visible[j];
+					if (next.x0 < prev.x1 && prev.x0 < next.x1 &&
+						next.y0 < prev.y1 && prev.y0 < next.y1)
+					{
+						overlaps = true;
+						break;
+					}
+				}
+				if (overlaps) break;
+				++batch_end;
+			}
+			// Copy all non-overlapping layer rects BEFORE binding destination as RTV
+			// or background_view_ as SRV (avoids D3D11 RTV/Copy hazard in deferred lists).
+			for (unsigned j = cursor; j < batch_end; ++j)
+			{
+				const auto& item = visible[j];
+				const D3D11_BOX box{item.x0, item.y0, 0, item.x1, item.y1, 1};
+				deferred_->CopySubresourceRegion(background_copy_.Get(), 0,
+					item.x0, item.y0, 0, output.Get(), 0, &box);
+			}
+			deferred_->OMSetRenderTargets(1,&destination,nullptr);
+			deferred_->RSSetViewports(1,&viewport); deferred_->RSSetState(raster_.Get());
+			deferred_->OMSetDepthStencilState(depth_.Get(),0); deferred_->OMSetBlendState(blend_.Get(),nullptr,UINT_MAX);
+			deferred_->IASetInputLayout(nullptr); deferred_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+			deferred_->VSSetShader(vs_.Get(),nullptr,0); deferred_->PSSetShader(layer_ps_.Get(),nullptr,0);
+			auto* cb=constants_.Get(); deferred_->VSSetConstantBuffers(0,1,&cb); deferred_->PSSetConstantBuffers(0,1,&cb);
+			auto* sampler=sampler_.Get(); deferred_->PSSetSamplers(0,1,&sampler);
+			auto* bg_srv = background_view_.Get();
+			deferred_->PSSetShaderResources(0, 1, &bg_srv);
+			for (unsigned j = cursor; j < batch_end; ++j)
+			{
+				const auto& layer = layers[visible[j].index];
+				D3D11_MAPPED_SUBRESOURCE mapped{};
+				if (FAILED(deferred_->Map(constants_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))
+				{ deferred_->ClearState(); return false; }
+				const constants data{layer.corners,{1.f/width,1.f/height,0,0},{},layer.uv};
+				std::memcpy(mapped.pData,&data,sizeof(data)); deferred_->Unmap(constants_.Get(),0);
+				deferred_->PSSetShaderResources(1, 1, &layer.ink);
+				deferred_->Draw(4,0);
+			}
+			Microsoft::WRL::ComPtr<ID3D11CommandList> commands;
+			if (FAILED(deferred_->FinishCommandList(FALSE,&commands))) { deferred_->ClearState(); return false; }
+			if (!native_conversion_command_list::mark(commands.Get())) return false;
+			context->ExecuteCommandList(commands.Get(),TRUE);
+			cursor = batch_end;
 		}
-		Microsoft::WRL::ComPtr<ID3D11CommandList> commands;
-		if (FAILED(deferred_->FinishCommandList(FALSE,&commands))) { deferred_->ClearState(); return false; }
-		if (!native_conversion_command_list::mark(commands.Get())) return false;
-		context->ExecuteCommandList(commands.Get(),TRUE);
-		constexpr projected_quad full{{{-1,1,0,1},{1,1,0,1},{-1,-1,0,1},{1,-1,0,1}}};
-		return draw_screen_layer(context,ink_view_.Get(),destination,full,width,height,{});
+		return true;
 	}
 	bool renderer::draw(ID3D11DeviceContext* context, ID3D11ShaderResourceView* background,
 		ID3D11ShaderResourceView* ink, ID3D11RenderTargetView* destination,

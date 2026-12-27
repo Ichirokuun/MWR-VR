@@ -3,6 +3,7 @@
 #include "weapon_render_pose.hpp"
 #include "component/scene_model_record.hpp"
 #include "chest_equipment.hpp"
+#include "body_item_display.hpp"
 #include "grenade_runtime.hpp"
 #include "grenade_policy.hpp"
 #include "native_ammunition.hpp"
@@ -103,11 +104,26 @@ namespace vr::gameplay::equipment::chest_items
 			head_pose_bridge::spatial_frame body;if(!head_pose_bridge::get_spatial_frame(body) || body.generation!=s.reference)return;
 			const auto now=clock::now();if(now<body.captured_at || now-body.captured_at>150ms)return;
 			const auto chest=locate_chest(body);if(!chest.valid)return;
+			const auto slot_frame=head_pose_bridge::body_slots_frame(body);
 			for(unsigned i=0;i<2;++i)s.items[i].scale=grenades::stowed_scale(s.items[i].type,s.items[i].extent,body.units_per_meter);
 			{const std::lock_guard lock(mutex);submitted=s;}
+			const bool draw_models=body_item_display::show_real_items();
 			for(unsigned i=0;i<s.items.size();++i)
 			{
-				const auto& item=s.items[i];if(!item.model || item.quantity<=0 || (i<2 && grenades::occupies_slot(i)))continue;
+				const auto& item=s.items[i];
+				const auto sid=i==0?body_item_display::slot_id::tactical:(i==1?body_item_display::slot_id::lethal:body_item_display::slot_id::abdomen);
+				const bool available=item.model && item.quantity>0 && !(i<2 && grenades::occupies_slot(i));
+				if(!available)
+				{
+					if(i<2)body_item_display::clear_slot(sid);
+					continue;
+				}
+				const auto icon=i==2?body_item_display::icon_kind::claymore
+					:(i==1?body_item_display::icon_kind::frag
+						:(item.type==grenades::kind::smoke?body_item_display::icon_kind::smoke:body_item_display::icon_kind::flashbang));
+				const auto anchor_pos=i==2?claymore_chest_anchor(body,chest).position:chest.anchors[unsigned(item_slots[i])].position;
+				body_item_display::publish_slot(sid,icon,anchor_pos,slot_frame.head_yaw_axis[1],slot_frame.units_per_meter);
+				if(!draw_models)continue;
 				const auto world=i==2?stowed_claymore(body,chest,item.center):stowed_chest_item(chest,item_slots[i],scale(item.center,item.scale));
 				game::GfxScaledPlacement placement{};placement.scale=item.scale;
 				std::copy(world.position.begin(),world.position.end(),placement.base.origin);
@@ -121,7 +137,7 @@ namespace vr::gameplay::equipment::chest_items
 			if(!scene_models::native_entry::lighting(entry,handle))return result::unchanged;
 			unsigned index=3;for(unsigned i=0;i<3;++i)if(handle==reinterpret_cast<std::uintptr_t>(&lighting[i]))index=i;
 			if(index==3)return result::unchanged;
-			if(!sequences::chest_equipment_visible())return result::omit;
+			if(!sequences::chest_equipment_visible() || !body_item_display::show_real_items())return result::omit;
 			snapshot s,live;{const std::lock_guard lock(mutex);s=submitted;live=published;}
 			const auto& item=s.items[index];game::XModel* model{};
 			if((index<2 && grenades::occupies_slot(index)) || !running() || !fresh(s) || !fresh(live) || s.reference!=live.reference || !item.model ||

@@ -402,7 +402,11 @@ namespace vr::gameplay::weapons::underbarrel
 				{
 					runtime.previous = contact.stroke_hand;
 					runtime.previous_distance = contact.hand_distance;
-					const auto next = projected.travel;
+					// An empty M203 (no grenade anywhere) cannot open: the slide stops after
+					// the spent case has cleared, short of the open threshold.
+					const auto next = can_open(runtime.view.ammo)
+					                      ? projected.travel
+					                      : std::min(projected.travel, contact.stroke * .5f);
 					if (case_unsupported(runtime.view.ammo,
 					                     next,
 					                     contact.units,

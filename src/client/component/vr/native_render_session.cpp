@@ -71,6 +71,17 @@ float4 main(float4 position : SV_Position) : SV_Target
 }
 )";
 
+		constexpr char passthrough_pixel_shader_source[] = R"(
+Texture2D<float3> source_texture : register(t0);
+
+float4 main(float4 position : SV_Position) : SV_Target
+{
+	// Target is an R8G8B8A8_UNORM alias of an R8G8B8A8_TYPELESS sRGB ring texture:
+	// copy display-encoded PostFX pixels directly without sRGB->linear->sRGB pow().
+	return float4(source_texture.Load(int3(uint2(position.xy), 0)), 1.0);
+}
+)";
+
 		std::string hresult_error(const char* operation, const HRESULT result)
 		{
 			return std::format("{} failed (HRESULT=0x{:08X})", operation,
@@ -115,6 +126,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 			case DXGI_FORMAT_R16G16B16A16_FLOAT:
 			case DXGI_FORMAT_R10G10B10A2_UNORM:
 			case DXGI_FORMAT_R8G8B8A8_UNORM:
+			case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
 				return true;
 			default:
 				return false;
@@ -122,6 +134,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 		}
 
 		HRESULT create_conversion_pipeline(ID3D11Device* const device,
+			const bool srgb_passthrough,
 			Microsoft::WRL::ComPtr<ID3D11VertexShader>& vertex_shader,
 			Microsoft::WRL::ComPtr<ID3D11PixelShader>& pixel_shader,
 			Microsoft::WRL::ComPtr<ID3D11RasterizerState>& rasterizer_state,
@@ -142,8 +155,12 @@ float4 main(float4 position : SV_Position) : SV_Target
 
 			Microsoft::WRL::ComPtr<ID3DBlob> pixel_bytecode;
 			compile_errors.Reset();
-			result = D3DCompile(conversion_pixel_shader_source,
-				sizeof(conversion_pixel_shader_source) - 1, "h2v-native-format-ps", nullptr,
+			const char* const ps_source = srgb_passthrough
+				? passthrough_pixel_shader_source : conversion_pixel_shader_source;
+			const std::size_t ps_length = srgb_passthrough
+				? (sizeof(passthrough_pixel_shader_source) - 1)
+				: (sizeof(conversion_pixel_shader_source) - 1);
+			result = D3DCompile(ps_source, ps_length, "h2v-native-format-ps", nullptr,
 				nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
 				&pixel_bytecode, &compile_errors);
 			if (FAILED(result)) return result;
@@ -400,7 +417,9 @@ float4 main(float4 position : SV_Position) : SV_Target
 		Microsoft::WRL::ComPtr<ID3D11RasterizerState> conversion_rasterizer_state;
 		Microsoft::WRL::ComPtr<ID3D11DepthStencilState> conversion_depth_state;
 		Microsoft::WRL::ComPtr<ID3D11BlendState> conversion_blend_state;
+		const bool srgb_passthrough = destination_format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 		const auto pipeline_result = create_conversion_pipeline(graphics.device.Get(),
+			srgb_passthrough,
 			conversion_vertex_shader, conversion_pixel_shader,
 			conversion_rasterizer_state, conversion_depth_state,
 			conversion_blend_state);
@@ -412,10 +431,16 @@ float4 main(float4 position : SV_Position) : SV_Target
 		}
 
 		auto destination = source;
-		destination.Format = destination_format;
+		destination.Format = srgb_passthrough ? DXGI_FORMAT_R8G8B8A8_TYPELESS : destination_format;
 		destination.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 		destination.CPUAccessFlags = 0;
 		destination.MiscFlags = 0;
+		D3D11_RENDER_TARGET_VIEW_DESC srgb_rtv_desc{};
+		srgb_rtv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+		srgb_rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+		D3D11_RENDER_TARGET_VIEW_DESC raw_rtv_desc{};
+		raw_rtv_desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		raw_rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
 		std::array<target_pair, pair_count> replacement_pairs{};
 		for (auto& pair : replacement_pairs)
 		{
@@ -429,11 +454,21 @@ float4 main(float4 position : SV_Position) : SV_Target
 					return false;
 				}
 				const auto view_result = graphics.device->CreateRenderTargetView(
-					eye.color.Get(), nullptr, &eye.color_view);
+					eye.color.Get(), srgb_passthrough ? &srgb_rtv_desc : nullptr, &eye.color_view);
 				if (FAILED(view_result))
 				{
 					error = hresult_error("CreateRenderTargetView(native format ring)", view_result);
 					return false;
+				}
+				if (srgb_passthrough)
+				{
+					const auto raw_result = graphics.device->CreateRenderTargetView(
+						eye.color.Get(), &raw_rtv_desc, &eye.raw_copy_view);
+					if (FAILED(raw_result))
+					{
+						error = hresult_error("CreateRenderTargetView(native raw copy)", raw_result);
+						return false;
+					}
 				}
 				eye.width = destination.Width;
 				eye.height = destination.Height;
@@ -447,7 +482,7 @@ float4 main(float4 position : SV_Position) : SV_Target
 		device_generation_ = graphics.generation;
 		width_ = destination.Width;
 		height_ = destination.Height;
-		format_ = destination.Format;
+		format_ = destination_format;
 		source_format_ = source.Format;
 		copy_ring_ = true;
 		accepting_pairs_ = false;
@@ -955,8 +990,9 @@ float4 main(float4 position : SV_Position) : SV_Target
 			auto& commands = selected->conversion_commands[eye][source_index];
 			if (!commands)
 			{
-				ID3D11RenderTargetView* target_view =
-					selected->eyes[eye].color_view.Get();
+				ID3D11RenderTargetView* target_view = selected->eyes[eye].raw_copy_view
+					? selected->eyes[eye].raw_copy_view.Get()
+					: selected->eyes[eye].color_view.Get();
 				ID3D11ShaderResourceView* source_view_pointer =
 					conversion_source_view.Get();
 				const float blend_factor[4]{};

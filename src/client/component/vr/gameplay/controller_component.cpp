@@ -23,6 +23,7 @@
 #include "physical_reload_runtime.hpp"
 #include "view_aimed_weapon.hpp"
 #include "javelin_screen.hpp"
+#include "weapon_hud.hpp"
 #include "fixed_sniper.hpp"
 #include "barrett_gun.hpp"
 #include "mounted_hand_aim.hpp"
@@ -32,6 +33,7 @@
 #include "physical_stance.hpp"
 #include "ladder_runtime.hpp"
 #include "scripted_motion.hpp"
+#include "tutorial_notify.hpp"
 #include "game/dvars.hpp"
 #include "game/game.hpp"
 #include "loader/component_loader.hpp"
@@ -59,7 +61,32 @@ namespace vr::controllers
 		constexpr std::uintptr_t notify_command_address = 0x1401ACBD0;
 		constexpr int jump_binding = 37; // Native whitelist: +gostand.
 		constexpr int sprint_binding = 83; // Native whitelist: +sprint.
+		constexpr int breath_sprint_binding = 9, breath_sprint_up = 10; // +breath_sprint / -breath_sprint
+		constexpr int sprint_zoom_binding = 49, sprint_zoom_up = 50; // +sprint_zoom / -sprint_zoom
+		constexpr int sprint_up = 84; // -sprint
+		constexpr int toggleads_throw_binding = 81, toggleads_throw_up = 82; // +toggleads_throw / -toggleads_throw
+		constexpr int toggleads_binding = 102, leaveads_binding = 103; // toggleads / leaveads
+		constexpr int melee_binding = 3, melee_zoom_binding = 39, melee_breath_binding = 47, weapmelee_binding = 108;
+		constexpr int frag_binding = 5, smoke_binding = 7;
+		constexpr int stance_cmd_binding = 35, prone_cmd_binding = 77;
+		constexpr int togglecrouch_binding = 89, toggleprone_binding = 99, goprone_binding = 100, gocrouch_binding = 101;
+		std::array<bool, 112> verified_bindings{};
 		bool sprint_binding_verified{};
+		bool sprint_held_last{};
+		controller_input::posture last_notified_posture{controller_input::posture::unknown};
+		std::uint32_t last_equipped_weapon{};
+		std::uint64_t melee_notifies_seen{}, frag_notifies_seen{}, flash_notifies_seen{};
+		std::atomic_bool ads_sighted_notified{};
+		void notify_if_verified(int client, int binding) noexcept
+		{
+			if (binding > 0 && binding < int(verified_bindings.size()) && verified_bindings[binding])
+				utils::hook::invoke<void>(notify_command_address, client, binding, 0);
+		}
+		bool is_tutorial_map() noexcept
+		{
+			const auto* map = game::Dvar_FindVar("mapname");
+			return map && map->current.string && std::string_view(map->current.string) == "killhouse";
+		}
 		// AC-130 gunship script waits: notifyoncommand weapnext (gun cycle) and
 		// +usereload/+activate (thermal polarity).
 		constexpr int use_reload_binding = 11, weapnext_binding = 91;
@@ -437,11 +464,69 @@ namespace vr::controllers
 				utils::hook::invoke<void>(notify_command_address, building_client, jump_binding, 0);
 				++jump_notify_count;
 			}
+			const bool sprint_now = (button_mask & controller_input::sprint_button) != 0;
 			if (sprint_binding_verified && (button_state.pressed & controller_input::sprint_button))
 			{
-				// Script hints (killhouse sprint) wait on notifyoncommand +sprint.
-				utils::hook::invoke<void>(notify_command_address, building_client, sprint_binding, 0);
+				// Script hints (killhouse sprint) wait on +breath_sprint, +sprint or +sprint_zoom.
+				notify_if_verified(building_client, breath_sprint_binding);
+				notify_if_verified(building_client, sprint_binding);
+				notify_if_verified(building_client, sprint_zoom_binding);
 				++sprint_notify_count;
+			}
+			else if (sprint_binding_verified && sprint_held_last && !sprint_now)
+			{
+				notify_if_verified(building_client, breath_sprint_up);
+				notify_if_verified(building_client, sprint_up);
+				notify_if_verified(building_client, sprint_zoom_up);
+			}
+			sprint_held_last = sprint_now;
+			// Deliver stance notifyoncommand events whenever posture changes (stick OR physical crouch/prone).
+			if (gameplay && posture != controller_input::posture::unknown && posture != last_notified_posture)
+			{
+				if (last_notified_posture != controller_input::posture::unknown)
+				{
+					if (posture == controller_input::posture::crouch)
+					{
+						notify_if_verified(building_client, stance_cmd_binding);
+						notify_if_verified(building_client, togglecrouch_binding);
+						notify_if_verified(building_client, gocrouch_binding);
+					}
+					else if (posture == controller_input::posture::prone)
+					{
+						notify_if_verified(building_client, stance_cmd_binding);
+						notify_if_verified(building_client, prone_cmd_binding);
+						notify_if_verified(building_client, toggleprone_binding);
+						notify_if_verified(building_client, goprone_binding);
+					}
+					else if (posture == controller_input::posture::stand)
+					{
+						notify_if_verified(building_client, jump_binding);
+					}
+				}
+				last_notified_posture = posture;
+			}
+			else if (!gameplay) last_notified_posture = controller_input::posture::unknown;
+			// Deliver physical VR melee / frag / flash tutorial notifications.
+			if (const auto m = gameplay::tutorial_notify::melee_events.load(std::memory_order_relaxed); m != melee_notifies_seen)
+			{
+				melee_notifies_seen = m;
+				if (gameplay)
+				{
+					notify_if_verified(building_client, melee_binding);
+					notify_if_verified(building_client, melee_zoom_binding);
+					notify_if_verified(building_client, melee_breath_binding);
+					notify_if_verified(building_client, weapmelee_binding);
+				}
+			}
+			if (const auto fr = gameplay::tutorial_notify::frag_events.load(std::memory_order_relaxed); fr != frag_notifies_seen)
+			{
+				frag_notifies_seen = fr;
+				if (gameplay) notify_if_verified(building_client, frag_binding);
+			}
+			if (const auto fl = gameplay::tutorial_notify::flash_events.load(std::memory_order_relaxed); fl != flash_notifies_seen)
+			{
+				flash_notifies_seen = fl;
+				if (gameplay) notify_if_verified(building_client, smoke_binding);
 			}
 			// Right trigger fires, right B reloads (+usereload). Native weapon
 			// state, ammunition and fire rate keep authority over the request.
@@ -495,7 +580,8 @@ namespace vr::controllers
 				reload_inserts_seen = inserts;
 				if (reload_binding_verified && weapon_gameplay)
 				{
-					utils::hook::invoke<void>(notify_command_address, building_client, reload_binding, 0);
+					notify_if_verified(building_client, reload_binding);
+					notify_if_verified(building_client, use_reload_binding);
 					++reload_notify_count;
 				}
 			}
@@ -517,7 +603,8 @@ namespace vr::controllers
 			if (reload_binding_verified && weapon_gameplay && !gameplay::view_aimed::gunship() &&
 				gameplay::weapons::physical_reload::native_reload() && input.secondary[dominant].presses != gunship_reload_presses)
 			{
-				utils::hook::invoke<void>(notify_command_address, building_client, reload_binding, 0);
+				notify_if_verified(building_client, reload_binding);
+				notify_if_verified(building_client, use_reload_binding);
 				++reload_notify_count;
 			}
 			gunship_reload_presses = input.secondary[dominant].presses;
@@ -610,25 +697,53 @@ namespace vr::controllers
 				const auto input=controller_input::latest_interaction();
 				const auto owner=gameplay::weapons::sample_native_equipped();
 				const auto* ps=game::CG_GetPredictedPlayerState(0);
-				const bool allowed=gameplay_allowed(input) && normal_input_seen && ads_verified &&
-					auto_ads && auto_ads->current.enabled && gameplay::scripted_control::predicted_allowed() &&
+				const bool sight_allowed=gameplay_allowed(input) && normal_input_seen &&
+					gameplay::scripted_control::predicted_allowed() &&
 					ps && !(ps->pm_flags&(game::PMF_MANTLE|game::PMF_LADDER)) &&
 					owner.weapon==result->weapon && gameplay::weapons::firing_enabled() &&
 					gameplay::weapons::controller_fire_delivery(owner.weapon)==gameplay::weapons::fire_delivery::bullets;
-				const bool requested=ads.consume(input,owner,gameplay::weapons::current_muzzle(),allowed,now);
-				// Physical scope magnification follows the same ADS request (original controller_component).
-				gameplay::weapons::optics::request(owner,{allowed,requested},input);
+				const bool sighted=ads.consume(input,owner,gameplay::weapons::current_muzzle(),sight_allowed,now);
+				// Physical scope magnification follows the raised-sight intent (original
+				// controller_component), but not vr_autoAds: that option only owns the native
+				// ADS button. Coupling them left scopes blank with automatic ADS off (bugreport 20261210).
+				gameplay::weapons::optics::request(owner,{sight_allowed,sighted},input);
+				const bool tutorial_map = is_tutorial_map();
+				const bool allowed = sight_allowed && ads_verified && ((auto_ads && auto_ads->current.enabled) || tutorial_map);
+				const bool requested = allowed && sighted;
 				if (requested) {result->buttons|=game::BUTTON_ADS; ++ads_command_count;}
 				if (minigun_spin.load() && (result->buttons&game::BUTTON_ATTACK))
 				{
 					result->buttons|=game::BUTTON_ADS; ++minigun_spin_commands;
 				}
-				if (binding_verified && allowed && requested!=ads_requested.load())
+				// Always deliver ADS notifyoncommand bindings when sights are raised/lowered
+				// (even if vr_autoAds is off), covering +speed_throw, +toggleads_throw and toggleads.
+				const bool notify_ads = sight_allowed && sighted;
+				if (binding_verified && notify_ads != ads_sighted_notified.load())
 				{
-					utils::hook::invoke<void>(notify_command_address,local_client,requested ? 17 : 18,0);
+					if (notify_ads)
+					{
+						notify_if_verified(local_client, 17); // +speed_throw
+						notify_if_verified(local_client, toggleads_throw_binding); // +toggleads_throw
+						notify_if_verified(local_client, toggleads_binding); // toggleads
+					}
+					else
+					{
+						notify_if_verified(local_client, 18); // -speed_throw
+						notify_if_verified(local_client, toggleads_throw_up); // -toggleads_throw
+						notify_if_verified(local_client, leaveads_binding); // leaveads
+					}
+					ads_sighted_notified = notify_ads;
 					++ads_notify_count;
 				}
 				ads_requested=requested;
+				// Physical holster weapon swap notification (killhouse sidearm/primary drill).
+				if (gameplay_allowed(input) && normal_input_seen && owner.weapon)
+				{
+					if (last_equipped_weapon && last_equipped_weapon != owner.weapon)
+						notify_if_verified(local_client, weapnext_binding);
+					last_equipped_weapon = owner.weapon;
+				}
+				else if (!gameplay_allowed(input)) last_equipped_weapon = 0;
 				if (const auto muzzle=requested ? gameplay::weapons::current_muzzle() : gameplay::weapons::muzzle_frame{}; muzzle.valid)
 				{
 					const auto& f=muzzle.axis[0];
@@ -644,6 +759,9 @@ namespace vr::controllers
 				// independent display and holds native ADS; the camera follows the launcher.
 				gameplay::weapons::javelin_screen::input(input,owner,gameplay_allowed(input) && normal_input_seen &&
 					gameplay::scripted_control::predicted_allowed());
+				// Native ammo UI (Overlord controller_component:318): owner/reference lease for weapon_hud.
+				gameplay::weapon_hud::update(input,owner,gameplay_allowed(input) && normal_input_seen &&
+					gameplay::scripted_control::predicted_allowed(),controller_input::clock::now());
 				// The Stinger shares the Javelin display (launcher-aimed camera and lock).
 				const auto display_profile=gameplay::weapons::current_muzzle().profile_id;
 				const bool javelin=gameplay::weapons::javelin_screen::enabled() &&
@@ -698,7 +816,7 @@ namespace vr::controllers
 				gameplay::view_aimed::launcher_sight=sight;
 				if (sight) result->buttons|=game::BUTTON_ADS;
 			}
-			else if (local_client==0) {ads.reset(); ads_requested=false; gameplay::weapons::optics::request({},{},{}); gameplay::weapons::javelin_screen::input({},{},false);}
+			else if (local_client==0) {ads.reset(); ads_requested=false; ads_sighted_notified=false; last_equipped_weapon=0; gameplay::weapons::optics::request({},{},{}); gameplay::weapons::javelin_screen::input({},{},false); gameplay::weapon_hud::update({},{},false,controller_input::clock::now());}
 			if (local_client == 0 && result)
 				head_pose_bridge::record_game_command(result->serverTime, result->angles[0], tracked_view_applied);
 			if (!normal_input_seen)
@@ -834,16 +952,25 @@ namespace vr::controllers
 			ads_verified=check(0x1401AA0C2,{0x81,0x4b,0x04,0x00,0x08,0x00,0x00}) &&
 				check(0x1401AA0B9,{0x81,0x63,0x04,0xff,0xf7,0xff,0xff});
 			if (!ads_verified) console::error("[VR input] Native ADS contract rejected; automatic ADS disabled\n");
-			binding_verified=true;
-			for (const auto [index,name] : std::array<std::pair<int,const char*>,3>{{{1,"+attack"},{17,"+speed_throw"},{18,"-speed_throw"}}})
-				binding_verified=binding_verified && game::command_whitelist[index] && std::strcmp(game::command_whitelist[index],name)==0;
-			sprint_binding_verified=game::command_whitelist[sprint_binding] &&
-				std::strcmp(game::command_whitelist[sprint_binding],"+sprint")==0;
-			gunship_bindings_verified=game::command_whitelist[use_reload_binding] && game::command_whitelist[weapnext_binding] &&
-				std::strcmp(game::command_whitelist[use_reload_binding],"+usereload")==0 &&
-				std::strcmp(game::command_whitelist[weapnext_binding],"weapnext")==0;
-			reload_binding_verified=binding_verified && game::command_whitelist[reload_binding] &&
-				std::strcmp(game::command_whitelist[reload_binding],"+reload")==0;
+			constexpr std::array<std::pair<int, const char*>, 27> tutorial_table{{
+				{1, "+attack"}, {3, "+melee"}, {5, "+frag"}, {7, "+smoke"},
+				{9, "+breath_sprint"}, {10, "-breath_sprint"}, {11, "+usereload"},
+				{17, "+speed_throw"}, {18, "-speed_throw"}, {35, "+stance"}, {37, "+gostand"},
+				{39, "+melee_zoom"}, {47, "+melee_breath"}, {49, "+sprint_zoom"}, {50, "-sprint_zoom"},
+				{75, "+reload"}, {77, "+prone"}, {81, "+toggleads_throw"}, {82, "-toggleads_throw"},
+				{83, "+sprint"}, {84, "-sprint"}, {89, "+togglecrouch"}, {91, "weapnext"},
+				{99, "toggleprone"}, {100, "goprone"}, {101, "gocrouch"}, {102, "toggleads"}
+			}};
+			for (const auto [idx, name] : tutorial_table)
+				verified_bindings[idx] = game::command_whitelist[idx] && std::strcmp(game::command_whitelist[idx], name) == 0;
+			verified_bindings[leaveads_binding] = game::command_whitelist[leaveads_binding] &&
+				std::strcmp(game::command_whitelist[leaveads_binding], "leaveads") == 0;
+			verified_bindings[weapmelee_binding] = game::command_whitelist[weapmelee_binding] &&
+				std::strcmp(game::command_whitelist[weapmelee_binding], "weapmelee") == 0;
+			binding_verified = verified_bindings[1] && verified_bindings[17] && verified_bindings[18];
+			sprint_binding_verified = verified_bindings[sprint_binding] || verified_bindings[breath_sprint_binding];
+			gunship_bindings_verified = verified_bindings[use_reload_binding] && verified_bindings[weapnext_binding];
+			reload_binding_verified = binding_verified && verified_bindings[reload_binding];
 
 			// Native stance branches of CL_ExecuteKey and the whitelist indices.
 			stance_verified = check(0x1401A91EE, {0x44, 0x89, 0x74, 0x28, 0x1c}) &&

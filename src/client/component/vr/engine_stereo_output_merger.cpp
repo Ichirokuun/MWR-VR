@@ -317,6 +317,9 @@ namespace vr::engine_stereo_output_merger
 			inside_output_merger = false;
 		}
 
+		std::atomic_bool has_clear_rtv_observers{};
+		std::atomic_bool has_clear_dsv_observers{};
+
 		void __stdcall output_merger_stub(ID3D11DeviceContext* const context,
 			const UINT render_target_count,
 			ID3D11RenderTargetView* const* const render_targets,
@@ -325,27 +328,30 @@ namespace vr::engine_stereo_output_merger
 			const auto original = reinterpret_cast<output_merger_fn>(
 				output_merger_hook.get_original());
 			if (original == nullptr) return;
-			const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
-			std::array<ID3D11RenderTargetView*, maximum_render_targets> rewritten_targets{};
+			std::array<ID3D11RenderTargetView*, maximum_render_targets> rewritten_targets;
 			auto* effective_targets = render_targets;
-			if (render_targets != nullptr && render_target_count <= rewritten_targets.size())
+			if (render_targets != nullptr && render_target_count != 0 &&
+				render_target_count <= rewritten_targets.size())
 			{
-				const auto rewrite = render_target_rewriter.load(std::memory_order_acquire);
+				const auto rewrite = render_target_rewriter.load(std::memory_order_relaxed);
 				if (rewrite != nullptr)
 				{
+					bool changed = false;
 					for (UINT index{}; index < render_target_count; ++index)
 					{
-						rewritten_targets[index] = render_targets[index] == nullptr ? nullptr :
-							rewrite(context, render_targets[index]);
+						auto* const src = render_targets[index];
+						auto* const dst = src == nullptr ? nullptr : rewrite(context, src);
+						rewritten_targets[index] = dst;
+						if (dst != src) changed = true;
 					}
-					effective_targets = rewritten_targets.data();
+					if (changed) effective_targets = rewritten_targets.data();
 				}
 			}
 			auto* effective_depth = depth_stencil;
 			if (depth_stencil != nullptr)
 			{
 				if (const auto rewrite = depth_stencil_rewriter.load(
-					std::memory_order_acquire))
+					std::memory_order_relaxed))
 				{
 					effective_depth = rewrite(context, depth_stencil);
 				}
@@ -353,9 +359,11 @@ namespace vr::engine_stereo_output_merger
 			original(context, render_target_count, effective_targets, effective_depth);
 			publish_current_binding(context, render_target_count, effective_targets,
 				effective_depth);
-			observe_replay_mutation(context);
-			observe_transaction_binding(context, render_target_count, effective_targets,
-				effective_depth, caller);
+			if (active_replay_guard != nullptr) [[unlikely]]
+				observe_replay_mutation(context);
+			if (active_transaction != nullptr) [[unlikely]]
+				observe_transaction_binding(context, render_target_count, effective_targets,
+					effective_depth, reinterpret_cast<std::uintptr_t>(_ReturnAddress()));
 		}
 
 		void __stdcall output_merger_unordered_access_stub(
@@ -456,25 +464,28 @@ namespace vr::engine_stereo_output_merger
 			const auto original = reinterpret_cast<clear_render_target_fn>(
 				clear_render_target_hook.get_original());
 			if (original == nullptr) return;
-			const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
 			auto* effective_view = view;
 			if (view != nullptr)
 			{
 				if (const auto rewrite = render_target_rewriter.load(
-					std::memory_order_acquire))
+					std::memory_order_relaxed))
 				{
 					effective_view = rewrite(context, view);
 				}
 			}
 			original(context, effective_view, color);
 			clear_render_target_calls.fetch_add(1, std::memory_order_relaxed);
-			for (auto& registered : clear_render_target_observers)
+			if (has_clear_rtv_observers.load(std::memory_order_relaxed)) [[unlikely]]
 			{
-				if (const auto observer = registered.load(std::memory_order_acquire))
+				const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+				for (auto& registered : clear_render_target_observers)
 				{
-					observer(context, effective_view, caller,
-						current_binding.target_id, current_binding.render_target_0,
-						current_binding.sequence);
+					if (const auto observer = registered.load(std::memory_order_acquire))
+					{
+						observer(context, effective_view, caller,
+							current_binding.target_id, current_binding.render_target_0,
+							current_binding.sequence);
+					}
 				}
 			}
 		}
@@ -486,25 +497,28 @@ namespace vr::engine_stereo_output_merger
 			const auto original = reinterpret_cast<clear_depth_stencil_fn>(
 				clear_depth_stencil_hook.get_original());
 			if (original == nullptr) return;
-			const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
 			auto* effective_view = view;
 			if (view != nullptr)
 			{
 				if (const auto rewrite = depth_stencil_rewriter.load(
-					std::memory_order_acquire))
+					std::memory_order_relaxed))
 				{
 					effective_view = rewrite(context, view);
 				}
 			}
 			original(context, effective_view, flags, depth, stencil);
 			clear_depth_stencil_calls.fetch_add(1, std::memory_order_relaxed);
-			for (auto& registered : clear_depth_stencil_observers)
+			if (has_clear_dsv_observers.load(std::memory_order_relaxed)) [[unlikely]]
 			{
-				if (const auto observer = registered.load(std::memory_order_acquire))
+				const auto caller = reinterpret_cast<std::uintptr_t>(_ReturnAddress());
+				for (auto& registered : clear_depth_stencil_observers)
 				{
-					observer(context, effective_view, flags, caller,
-						current_binding.target_id, current_binding.render_target_0,
-						current_binding.sequence);
+					if (const auto observer = registered.load(std::memory_order_acquire))
+					{
+						observer(context, effective_view, flags, caller,
+							current_binding.target_id, current_binding.render_target_0,
+							current_binding.sequence);
+					}
 				}
 			}
 		}
@@ -559,6 +573,13 @@ namespace vr::engine_stereo_output_merger
 			std::memory_order_release);
 		clear_depth_stencil_observers[slot].store(depth_stencil,
 			std::memory_order_release);
+		bool any_rtv = false, any_dsv = false;
+		for (const auto& entry : clear_render_target_observers)
+			if (entry.load(std::memory_order_acquire) != nullptr) any_rtv = true;
+		for (const auto& entry : clear_depth_stencil_observers)
+			if (entry.load(std::memory_order_acquire) != nullptr) any_dsv = true;
+		has_clear_rtv_observers.store(any_rtv, std::memory_order_release);
+		has_clear_dsv_observers.store(any_dsv, std::memory_order_release);
 	}
 
 	void set_clear_state_observer(const clear_state_observer_fn value) noexcept
