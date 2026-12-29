@@ -141,7 +141,8 @@ namespace full_body_tests
 		}
 		for (const float drop : {0.f, 20.f}) for (const auto& model : {ordinary, first_person_body(2.1f, {30, -20, -60})})
 		{
-			// Arms which cannot be cut off hang inside the chest and nothing else moves.
+			// The upper arm stays on the shoulder, the forearm turns back inside it and
+			// the hand hangs inside the chest. Nothing else moves.
 			body_rig rig{};
 			std::vector<bone> pose;
 			bool hidden = model.bind(rig) && run_solver(model, 0, pose, drop);
@@ -152,15 +153,25 @@ namespace full_body_tests
 			{
 				const auto name = model.names[i];
 				const auto has = [&](std::string_view text) { return name.find(text) != std::string_view::npos; };
-				if (!has("shoulder") && !has("elbow") && !has("wrist") && !has("index") && !has("j_head"))
-				{ hidden = apart(folded[i].position, pose[i].position) == 0; continue; }
+				if (!has("wrist") && !has("index") && !has("j_head"))
+				{ hidden = apart(folded[i].position, pose[i].position) < .001f; continue; }
 				const auto top = folded[chest].position, line = hands::sub(folded[hips].position, top);
 				const auto offset = hands::sub(folded[i].position, top);
 				const float along = hands::dot(offset, line) / hands::dot(line, line);
 				hidden = along > -.4f && along < 1.f && apart(offset, hands::scale(line, along)) < 6;
 			}
 			const auto reach = [&](const std::vector<bone>& p, std::string_view a, std::string_view b) { return apart(p[std::size_t(model.find(a))].position, p[std::size_t(model.find(b))].position); };
-			check(hidden && reach(folded, "j_shoulder_le", "j_elbow_le") < .01f && reach(folded, "j_elbow_ri", "j_wrist_ri") < .01f && std::abs(reach(folded, "j_wrist_le", "j_index_le") - reach(pose, "j_wrist_le", "j_index_le")) < .01f, "arms which cannot be cut off are folded into the chest");
+			check(hidden && std::abs(reach(folded, "j_wrist_le", "j_index_le") - reach(pose, "j_wrist_le", "j_index_le")) < .01f, "hands which cannot be cut off are put into the chest");
+			bool inside = true;
+			for (int side = 0; side < 2 && hidden; ++side)
+			{
+				const auto& arm = rig.arms[side];
+				const auto way = [&](int bone, hands::vec v) { return hands::unit(hands::rotate(hands::normalize(hands::multiply(folded[bone].rotation, hands::conjugate(rig.bind[bone].rotation))), v)); };
+				const auto upper = hands::unit(hands::sub(folded[arm.shoulder].position, folded[arm.elbow].position));
+				inside &= hands::dot(way(arm.elbow, hands::sub(rig.bind[arm.wrist].position, rig.bind[arm.elbow].position)), upper) > .999f;
+				inside &= apart(way(arm.shoulder, {0, 0, 1}), hands::unit(hands::rotate(hands::normalize(hands::multiply(pose[arm.shoulder].rotation, hands::conjugate(rig.bind[arm.shoulder].rotation))), {0, 0, 1}))) < .001f;
+			}
+			check(inside, "forearms which cannot be cut off turn back inside the upper arms");
 		}
 		{
 			// The camera branch as a second root.

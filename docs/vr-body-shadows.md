@@ -18,8 +18,9 @@ bodies may also leave out `j_spine4`, `j_neck` or a single root bone; the highes
 spine bone then carries the chest.
 
 A viewbody has the same hands as the VR ones. `prepare_skinned_body_cut` removes its
-forearms. If a surface of the nearest LOD cannot be cut, `fold_arms` places both arms
-inside the chest instead, so two pairs of hands are never shown. The shadow copy
+forearms. If a surface of the nearest LOD cannot be cut, `fold_arms` keeps the upper
+arms, turns the forearms back inside them and places the hands inside the chest, so two
+pairs of hands are never shown and the shoulders still meet the VR arms. The shadow copy
 keeps the real arm pose either way.
 
 The MWR host has no mod loader (see [host adaptations](mwr-host-adaptations.md)),
