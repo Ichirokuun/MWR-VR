@@ -21,13 +21,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [RelWithDebInfo, Debug, Release]
+        # Debug is a local configuration: the DLSS library linked by premake5.lua
+        # uses the release CRT.
+        configuration: [RelWithDebInfo, Release]
     steps:
       - name: Check out source and dependencies
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
+
+      # premake5.lua expects the SDK beside the repository. It is not redistributed
+      # here; see licenses/NVIDIA-DLSS.txt.
+      - name: Fetch the NVIDIA DLSS SDK
+        shell: bash
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --no-checkout --branch v310.7.0 https://github.com/NVIDIA/DLSS.git ../dlss-sdk
+          git -C ../dlss-sdk checkout --quiet HEAD -- include lib/Windows_x86_64/x64/nvsdk_ngx_s.lib lib/Windows_x86_64/rel/nvngx_dlss.dll
+          test "$(git -C ../dlss-sdk rev-parse HEAD)" = "a291cc7d2cc642a51566f3dfd5376f635cd1b284"
+          mkdir -p ../ext/dlss/lib
+          cp -r ../dlss-sdk/include ../ext/dlss/
+          cp ../dlss-sdk/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib ../ext/dlss/lib/
 
       - name: Set up MSBuild
         uses: microsoft/setup-msbuild@v2
@@ -48,6 +62,29 @@ jobs:
       - name: Build client
         run: msbuild build/overlord.sln /t:client /m:2 /v:minimal /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=4
 
+      # Package before the regression checks so that a failing check does not
+      # withhold a client that compiled.
+      - name: Package client
+        shell: bash
+        run: |
+          cp ../dlss-sdk/lib/Windows_x86_64/rel/nvngx_dlss.dll build/bin/x64/${{ matrix.configuration }}/
+          python tools/build_installer.py ${{ matrix.configuration }}
+
+      - name: Upload client
+        uses: actions/upload-artifact@v4
+        with:
+          name: mwr-vr-${{ matrix.configuration }}-${{ github.sha }}
+          path: build/dist/MWR-VR-*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: symbols-${{ matrix.configuration }}-${{ github.sha }}
+          path: build/bin/x64/${{ matrix.configuration }}/overlord.pdb
+          retention-days: 14
+
       - name: Build no-loader smoke test
         run: msbuild build/vr-runtime-no-loader-smoke.vcxproj /m:2 /v:minimal /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=4
 
@@ -59,11 +96,6 @@ jobs:
 
       - name: Run aggregate publication qualification
         run: build/bin/x64/${{ matrix.configuration }}/vr-tests/aggregate-publication/vr-aggregate-publication-tests.exe
-
-      - name: Validate React launcher
-        if: matrix.configuration == 'Debug'
-        working-directory: src/launcher-ui
-        run: npm test
 
       - name: Build HUD draw regression probe
         run: msbuild build/vr-d3d11-draw-indexed-probe.vcxproj /m:2 /v:minimal /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=4
@@ -93,13 +125,7 @@ jobs:
       - name: Run OpenXR input regression tests
         run: build/bin/x64/${{ matrix.configuration }}/vr-tests/mock/vr-runtime-mock-smoke.exe
 
-      - name: Package client overlay
-        run: python tools/package_client.py --configuration ${{ matrix.configuration }}
-
-      - name: Upload client overlay
-        uses: actions/upload-artifact@v4
-        with:
-          name: overlord-${{ matrix.configuration }}-${{ github.sha }}
-          path: output/packages/**/*.zip
-          if-no-files-found: error
-          retention-days: 14
+      - name: Validate React launcher
+        if: matrix.configuration == 'RelWithDebInfo'
+        working-directory: src/launcher-ui
+        run: npm test
