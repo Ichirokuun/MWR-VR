@@ -27,6 +27,7 @@
 #include "loader/component_loader.hpp"
 #include <utils/hook.hpp>
 #include <utils/hook_validation.hpp>
+#include <utils/io.hpp>
 #include <utils/native_memory.hpp>
 #include <algorithm>
 #include <cctype>
@@ -66,7 +67,9 @@ namespace vr::gameplay::full_body
 		std::string active_model_name;
 		std::string active_head_name;
 		std::string hands_model_name;
-		std::string rejected_models; // Matching names whose skeleton cannot be used.
+		std::string rejected_models; // Better matches which could not be used, and why.
+		std::string loaded_bodies; // Mod player bodies in this level.
+		std::string skeleton_report; // Skeletons of the rejected matches.
 		const char* state_reason = "not initialized";
 
 		bool is_shadow_only_object(const void* object) noexcept
@@ -128,10 +131,15 @@ namespace vr::gameplay::full_body
 
 		bool extract_rig(game::XModel* model, body_rig& out)
 		{
-			if (!model || !model->name || !model->numBones || model->numBones > 254 ||
-				model->numRootBones != 1 || !model->boneNames || !model->parentList || !model->baseMat ||
-				(model->flags & 0x400))
-				return false;
+			out = {};
+			const auto reject = [&](const char* reason) { out.rejection = reason; return false; };
+			if (!model || !model->name || !model->numBones || model->numBones > 254 || !model->boneNames || !model->baseMat)
+				return reject("no usable bones");
+			// Composite models are assembled by native code into another skeleton.
+			if (model->flags & 0x400) return reject("composite model");
+			const int roots = model->numRootBones;
+			if (!roots || roots > model->numBones || (roots < model->numBones && !model->parentList))
+				return reject("unsupported root bones");
 
 			std::array<std::string_view, 256> names{};
 			std::array<int, 256> parents{};
@@ -139,11 +147,11 @@ namespace vr::gameplay::full_body
 			for (int i = 0; i < model->numBones; ++i)
 			{
 				const auto* bn = game::SL_ConvertToString(model->boneNames[i]);
-				if (!bn || strnlen_s(bn, 128) == 128) return false;
-				const int dist = i ? model->parentList[i - 1] : 0;
-				if (i && (dist <= 0 || dist > i)) return false;
+				if (!bn || strnlen_s(bn, 128) == 128) return reject("unnamed bone");
+				const int dist = i >= roots ? model->parentList[i - roots] : 0;
+				if (i >= roots && (dist <= 0 || dist > i)) return reject("unsupported hierarchy");
 				names[i] = bn;
-				parents[i] = i ? (i - dist) : -1;
+				parents[i] = i >= roots ? (i - dist) : -1;
 				const auto& bm = model->baseMat[i];
 				binds[i].rotation = {bm.quat[0], bm.quat[1], bm.quat[2], bm.quat[3]};
 				binds[i].position = {bm.trans[0], bm.trans[1], bm.trans[2]};
@@ -152,6 +160,21 @@ namespace vr::gameplay::full_body
 			return build_body_rig({names.data(), size_t(model->numBones)},
 				{parents.data(), size_t(model->numBones)},
 				{binds.data(), size_t(model->numBones)}, out);
+		}
+
+		std::string describe(const game::XModel& model)
+		{
+			auto out = std::format("model={} bones={} roots={} composites={} flags={:#x}\n", model.name, model.numBones,
+				model.numRootBones, model.numCompositeModels, static_cast<unsigned>(model.flags));
+			if (!model.boneNames || !model.parentList || !model.baseMat) return out;
+			for (int i = 0; i < model.numBones; ++i)
+			{
+				const auto* name = game::SL_ConvertToString(model.boneNames[i]);
+				const auto& b = model.baseMat[i];
+				out += std::format("{} {} parent={} at={:.2f},{:.2f},{:.2f}\n", i, name ? name : "?",
+					i >= model.numRootBones ? i - model.parentList[i - model.numRootBones] : -1, b.trans[0], b.trans[1], b.trans[2]);
+			}
+			return out;
 		}
 
 		bool extract_head_rig(game::XModel* model, head_rig_info& out)
@@ -257,16 +280,22 @@ namespace vr::gameplay::full_body
 			return score;
 		}
 
-		game::XModel* find_best_body_model(std::string_view hands_name, body_rig& out_rig)
+		struct body_candidate
+		{
+			game::XModel* model{};
+			int score{};
+			bool counterpart{}; // The mod's own body for these hands.
+		};
+
+		// Best match first; equal scores keep the native asset order.
+		std::vector<body_candidate> find_body_models(std::string_view hands_name)
 		{
 			struct scan_ctx
 			{
 				std::string_view hands;
-				game::XModel* best{};
-				int best_score{-9999};
-				body_rig best_rig{};
-				std::string rejected;
-			} ctx{hands_name};
+				std::vector<body_candidate> found;
+				std::string bodies;
+			} ctx{hands_name, {}, {}};
 
 			game::DB_EnumXAssets_Internal(game::ASSET_TYPE_XMODEL, [](game::XAssetHeader header, void* data)
 			{
@@ -274,24 +303,17 @@ namespace vr::gameplay::full_body
 				auto* m = header.model;
 				if (!m || !m->name) return;
 				const std::string_view n{m->name, strnlen_s(m->name, 128)};
+				if (const auto at = n.find("_viewbody"); at != std::string_view::npos && at && c->bodies.size() < 600)
+					c->bodies.append(" ").append(n);
 				// A mod's own player body always beats a soldier.
 				const int counterpart = counterpart_score(c->hands, n);
-				const int score = counterpart ? 1000 + counterpart : score_body_model(n, c->hands);
-				if (score <= c->best_score) return;
-				body_rig candidate_rig{};
-				if (!extract_rig(m, candidate_rig))
-				{
-					if (counterpart) c->rejected.append(n).append(" ");
-					return;
-				}
-				c->best = m;
-				c->best_score = score;
-				c->best_rig = candidate_rig;
+				c->found.push_back({m, counterpart ? 1000 + counterpart : score_body_model(n, c->hands), counterpart != 0});
 			}, &ctx, false);
 
-			if (ctx.best) out_rig = ctx.best_rig;
-			rejected_models = ctx.rejected;
-			return ctx.best;
+			std::stable_sort(ctx.found.begin(), ctx.found.end(),
+				[](const body_candidate& a, const body_candidate& b) { return a.score > b.score; });
+			loaded_bodies = std::move(ctx.bodies);
+			return std::move(ctx.found);
 		}
 
 		int score_head_model(std::string_view candidate_raw, std::string_view body_raw, std::string_view hands_raw)
@@ -404,6 +426,8 @@ namespace vr::gameplay::full_body
 			active_head_name.clear();
 			hands_model_name.clear();
 			rejected_models.clear();
+			loaded_bodies.clear();
+			skeleton_report.clear();
 			rig = {};
 			head_rig = {};
 			ik_solver.reset();
@@ -449,43 +473,64 @@ namespace vr::gameplay::full_body
 			if (search_done && !active_model) return;
 
 			search_done = true;
+			rejected_models.clear();
+			skeleton_report.clear();
+			int described{};
+			const auto reject = [&](const body_candidate& c, const char* reason)
+			{
+				if (!c.counterpart) return;
+				rejected_models += std::format("{}{}: {}", rejected_models.empty() ? "" : "; ", c.model->name, reason);
+				if (described++ < 4) skeleton_report += describe(*c.model);
+			};
+
+			game::XModel* found{};
 			body_rig next_rig{};
-			auto* found = find_best_body_model(hands_model_name, next_rig);
+			for (const auto& c : find_body_models(hands_model_name))
+			{
+				if (!extract_rig(c.model, next_rig)) { reject(c, next_rig.rejection); continue; }
+
+				// Cut at the elbows + neck/head so the solid deltoid, armpit, and upper-arm
+				// sleeve stay intact and overlap smoothly into the VR viewhands sleeve (zero gap),
+				// while forearms/hands/head never clip the camera or weapon.
+				constexpr std::array<std::string_view, 5> cut_roots{
+					"j_elbow_le", "j_elbow_ri", "j_neck", "j_head", "j_helmet"
+				};
+				unsigned marker_bone{};
+				bool arms_removed{};
+				const bool cut = weapons::viewmodel_visibility::prepare_skinned_body_cut(c.model, cut_roots, marker_bone, arms_removed);
+				// These bodies have the same hands as the VR ones. Never show both.
+				if ((c.counterpart || c.score < 0) && !arms_removed) { reject(c, "its own arms cannot be hidden"); continue; }
+				if (c.model == active_model && c.model->baseMat == active_bind && skeleton.valid()) return;
+
+				if (skeleton.valid() || shadow_skeleton.valid() || shadow_head.valid())
+				{
+					shadow_objects[0].store(nullptr, std::memory_order_release);
+					shadow_objects[1].store(nullptr, std::memory_order_release);
+					game::R_SyncRenderThread();
+					skeleton.reset();
+					shadow_skeleton.reset();
+					shadow_head.reset();
+				}
+				active_model = nullptr;
+				active_bind = nullptr;
+				active_model_name.clear();
+
+				cut_ready = cut;
+				cut_mask = {};
+				if (cut_ready && marker_bone < 256)
+					cut_mask[marker_bone / 32] |= 0x80000000u >> (marker_bone % 32);
+
+				if (skeleton.create(c.model, pose_provider_lag, pose_observer_visibility))
+				{
+					found = c.model;
+					break;
+				}
+				reject(c, "native skeleton rejected");
+				if (!c.counterpart) break;
+			}
 			if (!found)
 			{
 				state_reason = "no suitable body XModel loaded in level";
-				return;
-			}
-			if (found == active_model && found->baseMat == active_bind && skeleton.valid())
-				return;
-
-			if (skeleton.valid() || shadow_skeleton.valid() || shadow_head.valid())
-			{
-				shadow_objects[0].store(nullptr, std::memory_order_release);
-				shadow_objects[1].store(nullptr, std::memory_order_release);
-				game::R_SyncRenderThread();
-				skeleton.reset();
-				shadow_skeleton.reset();
-				shadow_head.reset();
-			}
-
-			// Cut at the elbows + neck/head so the solid deltoid, armpit, and upper-arm
-			// sleeve stay intact and overlap smoothly into the VR viewhands sleeve (zero gap),
-			// while forearms/hands/head never clip the camera or weapon.
-			constexpr std::array<std::string_view, 5> cut_roots{
-				"j_elbow_le", "j_elbow_ri", "j_neck", "j_head", "j_helmet"
-			};
-			unsigned marker_bone{};
-			cut_ready = weapons::viewmodel_visibility::prepare_skinned_body_cut(found, cut_roots, marker_bone);
-			cut_mask = {};
-			if (cut_ready && marker_bone < 256)
-				cut_mask[marker_bone / 32] |= 0x80000000u >> (marker_bone % 32);
-
-			if (!skeleton.create(found, pose_provider_lag, pose_observer_visibility))
-			{
-				active_model = nullptr;
-				active_bind = nullptr;
-				state_reason = "skeletal_model::create failed";
 				return;
 			}
 
@@ -517,6 +562,9 @@ namespace vr::gameplay::full_body
 			rig = next_rig;
 			ik_solver.reset();
 			state_reason = cut_ready ? "ready (elbow/neck cut)" : "ready (uncut)";
+			console::info("[VR full body] Using %s for hands %s\n", active_model_name.c_str(),
+				hands_model_name.empty() ? "none" : hands_model_name.c_str());
+			if (!rejected_models.empty()) console::info("[VR full body] Not usable: %s\n", rejected_models.c_str());
 		}
 
 		bool should_suppress(const game::playerState_s* ps)
@@ -671,8 +719,9 @@ namespace vr::gameplay::full_body
 				const float authored_eye_h = std::max(55.f, rig.neck_height + 5.f);
 				const float s = (60.f / authored_eye_h) * std::clamp(in.height_scale, 0.82f, 1.18f);
 				int anchor_idx = rig.spine4;
-				if (head_rig.root_anchor_kind == 1 && rig.neck >= 0) anchor_idx = rig.neck;
-				else if (head_rig.root_anchor_kind == 2 && rig.head >= 0) anchor_idx = rig.head;
+				bool anchored = rig.has_spine4 && head_rig.root_anchor_kind == 0;
+				if (head_rig.root_anchor_kind == 1 && rig.neck >= 0) { anchor_idx = rig.neck; anchored = true; }
+				else if (head_rig.root_anchor_kind == 2 && rig.head >= 0) { anchor_idx = rig.head; anchored = true; }
 
 				const hands::quat anchor_delta = hands::normalize(hands::multiply(
 					solved[anchor_idx].rotation, hands::conjugate(rig.bind[anchor_idx].rotation)));
@@ -735,6 +784,14 @@ namespace vr::gameplay::full_body
 					h_mats[i].trans[0] = h_pos[i][0]; h_mats[i].trans[1] = h_pos[i][1]; h_mats[i].trans[2] = h_pos[i][2];
 					h_mats[i].transWeight = 2.f;
 				}
+				if (!anchored)
+				{
+					// The body has no bone of this name: put the skull's base below and behind the eyes.
+					const auto pivot = unsigned(std::max(0, head_rig.head));
+					const hands::vec wanted = hands::add(spatial.head_position, hands::rotate(head_world_delta, {-3.f * s, 0.f, -3.5f * s}));
+					const hands::vec shift = hands::sub(wanted, h_pos[pivot]);
+					for (unsigned i = 0; i < head_rig.count; ++i) for (int axis = 0; axis < 3; ++axis) h_mats[i].trans[axis] += shift[axis];
+				}
 				(void)shadow_head.submit({h_mats.data(), head_rig.count}, 0u, 1.f);
 				lamp_shadow::link(shadow_head.scene_object(), spatial.head_position, 16.f);
 			}
@@ -775,7 +832,8 @@ namespace vr::gameplay::full_body
 			p.pelvis[0], p.pelvis[1], p.pelvis[2],
 			p.feet[0][0], p.feet[0][1], p.feet[0][2],
 			p.feet[1][0], p.feet[1][1], p.feet[1][2]) +
-			(rejected_models.empty() ? std::string{} : "  unsupported matching models: " + rejected_models + '\n') + lamp_shadow::status();
+			(rejected_models.empty() ? std::string{} : "  rejected: " + rejected_models + '\n') +
+			(loaded_bodies.empty() ? std::string{} : "  mod bodies:" + loaded_bodies + '\n') + lamp_shadow::status();
 	}
 
 	class component final : public component_interface
@@ -802,7 +860,13 @@ namespace vr::gameplay::full_body
 			scene_models::on_submit(submit_full_body);
 			scene_models::on_suppress_primary_visibility(is_shadow_only_object);
 			fastfiles::on_pre_unload(retire_all);
-			command::add("vr_fullbody_status", [] { console::info("%s", status().c_str()); });
+			command::add("vr_fullbody_status", []
+			{
+				const auto text = status();
+				console::info("%s", text.c_str());
+				if (!skeleton_report.empty() && utils::io::write_file_atomic("minidumps/overlord-body.txt", text + skeleton_report))
+					console::info("  skeletons saved to minidumps/overlord-body.txt\n");
+			});
 		}
 
 		void pre_destroy() override

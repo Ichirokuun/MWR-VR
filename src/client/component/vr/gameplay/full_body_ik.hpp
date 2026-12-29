@@ -42,6 +42,7 @@ namespace vr::gameplay::full_body
 	struct body_rig
 	{
 		bool valid{};
+		const char* rejection{"not bound"};
 		int count{};
 		std::array<int, 256> parent{};
 		std::array<int, 256> order{};      // Parents before children
@@ -49,7 +50,8 @@ namespace vr::gameplay::full_body
 		int mainroot{-1};
 		int spinelower{-1};
 		int spineupper{-1};
-		int spine4{-1};
+		int spine4{-1};                    // The highest spine bone if j_spine4 is absent
+		bool has_spine4{};
 		int neck{-1};
 		int head{-1};
 		std::array<leg_bones, 2> legs{};   // 0 = left, 1 = right
@@ -173,7 +175,6 @@ namespace vr::gameplay::full_body
 			// shares with the chest.
 			int branch = arm.shoulder;
 			while (rig.parent[branch] >= 0 && !below(rig.spine4, rig.parent[branch])) branch = rig.parent[branch];
-			if (rig.parent[branch] < 0) return false;
 			rig.parent[branch] = rig.spine4;
 			joined = true;
 		}
@@ -206,17 +207,18 @@ namespace vr::gameplay::full_body
 		std::span<const int> parents, std::span<const bone> bind_bones, body_rig& out) noexcept
 	{
 		out = {};
+		const auto reject = [&](const char* reason) { out.rejection = reason; return false; };
 		if (names.empty() || names.size() > 255 || names.size() != parents.size() || names.size() != bind_bones.size())
-			return false;
+			return reject("unsupported bone count");
 		out.count = static_cast<int>(names.size());
 		for (int i = 0; i < out.count; ++i)
 		{
-			if (parents[i] < -1 || parents[i] >= i) return false;
+			if (parents[i] < -1 || parents[i] >= i) return reject("unsupported hierarchy");
 			out.parent[i] = parents[i];
 			out.bind[i] = bind_bones[i];
 			out.bind[i].rotation = normalize(bind_bones[i].rotation);
 			out.bind[i].weight = 2.f;
-			for (float x : out.bind[i].position) if (!std::isfinite(x)) return false;
+			for (float x : out.bind[i].position) if (!std::isfinite(x)) return reject("invalid bind pose");
 		}
 		const auto find = [&](std::string_view target) -> int
 		{
@@ -235,24 +237,27 @@ namespace vr::gameplay::full_body
 		out.arms[0] = {find("j_clavicle_le"), find("j_shoulder_le"), find("j_elbow_le"), find("j_wrist_le")};
 		out.arms[1] = {find("j_clavicle_ri"), find("j_shoulder_ri"), find("j_elbow_ri"), find("j_wrist_ri")};
 
-		if (out.mainroot < 0 || out.spine4 < 0) return false;
-		// Imported bodies may have fewer spine bones: the next higher one stands in.
+		if (out.mainroot < 0) return reject("no pelvis (j_mainroot)");
+		// First-person and imported bodies may have fewer spine bones: the highest
+		// one carries the chest, and a missing lower one follows the next above it.
+		out.has_spine4 = out.spine4 >= 0;
+		if (!out.has_spine4) out.spine4 = out.spineupper >= 0 ? out.spineupper : out.spinelower >= 0 ? out.spinelower : out.mainroot;
 		if (out.spineupper < 0) out.spineupper = out.spine4;
 		if (out.spinelower < 0) out.spinelower = out.spineupper;
 		for (int i = 0; i < out.count; ++i) out.order[i] = i;
-		if (!attach_loose_arms(out)) return false;
+		if (!attach_loose_arms(out)) return reject("arms cannot be joined to the chest");
 		for (int s = 0; s < 2; ++s)
 		{
 			auto& leg = out.legs[s];
-			if (leg.hip < 0 || leg.knee < 0 || leg.ankle < 0) return false;
+			if (leg.hip < 0 || leg.knee < 0 || leg.ankle < 0) return reject("missing leg bone");
 			leg.thigh_len = length(sub(out.bind[leg.knee].position, out.bind[leg.hip].position));
 			leg.shin_len = length(sub(out.bind[leg.ankle].position, out.bind[leg.knee].position));
 			leg.ankle_height = std::clamp(out.bind[leg.ankle].position[2], 2.0f, 8.0f);
 			if (leg.thigh_len < 6.f || leg.thigh_len > 35.f || leg.shin_len < 6.f || leg.shin_len > 35.f)
-				return false;
+				return reject("unsupported leg length");
 
 			auto& arm = out.arms[s];
-			if (arm.shoulder < 0) return false;
+			if (arm.shoulder < 0) return reject("missing shoulder bone");
 			if (arm.elbow >= 0 && arm.wrist >= 0)
 			{
 				arm.upper_len = length(sub(out.bind[arm.elbow].position, out.bind[arm.shoulder].position));
@@ -263,10 +268,12 @@ namespace vr::gameplay::full_body
 		out.pelvis_height = std::clamp(out.bind[out.mainroot].position[2], 24.f, 48.f);
 		out.torso_height = std::clamp(out.bind[out.spine4].position[2] - out.bind[out.mainroot].position[2], 10.f, 28.f);
 		out.neck_height = out.neck >= 0 ? std::clamp(out.bind[out.neck].position[2], 45.f, 70.f)
-			: (out.pelvis_height + out.torso_height + 4.f);
+			: out.has_spine4 ? (out.pelvis_height + out.torso_height + 4.f)
+			: std::clamp(0.5f * (out.bind[out.arms[0].shoulder].position[2] + out.bind[out.arms[1].shoulder].position[2]) + 3.f, 45.f, 70.f);
 		out.hip_half_width = std::clamp(0.5f * length(sub(out.bind[out.legs[0].hip].position, out.bind[out.legs[1].hip].position)), 2.5f, 9.f);
 		out.shoulder_half_width = std::clamp(0.5f * length(sub(out.bind[out.arms[0].shoulder].position, out.bind[out.arms[1].shoulder].position)), 4.5f, 11.f);
 		out.valid = true;
+		out.rejection = nullptr;
 		return true;
 	}
 
@@ -509,7 +516,8 @@ namespace vr::gameplay::full_body
 			// vertical drop + back clearance keeps the chest/collar out of the camera
 			// even when looking straight down or crouching.
 			const float look_down = std::clamp(-in.head_forward[2], 0.f, 1.f);
-			const float bind_eye_to_spine4 = std::clamp(authored_eye_h - rig.bind[rig.spine4].position[2], 10.f, 18.f);
+			const float bind_eye_to_spine4 = std::clamp(authored_eye_h - rig.bind[rig.spine4].position[2], 10.f,
+				rig.has_spine4 ? 18.f : 40.f);
 			const float spine4_down = (bind_eye_to_spine4 + 0.6f * look_down) * s;
 			// Lying down the neck points forward, so the chest has to sit further behind the eyes.
 			const float extra_back = std::isfinite(in.back_offset_meters)
@@ -613,6 +621,7 @@ namespace vr::gameplay::full_body
 			bone_delta[rig.spinelower] = slerp(pelvis_delta, chest_delta, 0.30f);
 			bone_delta[rig.spineupper] = slerp(pelvis_delta, chest_delta, 0.68f);
 			bone_delta[rig.spine4] = chest_delta;
+			bone_delta[rig.mainroot] = pelvis_delta; // Even if it stands in for the chest.
 			if (rig.neck >= 0)
 			{
 				const quat neck_twist = yaw_quat(head_twist * 0.65f);
@@ -657,15 +666,15 @@ namespace vr::gameplay::full_body
 				{
 					for (int cur = idx; cur >= 0; cur = rig.parent[cur])
 					{
-						if (cur == rig.spinelower || cur == rig.spineupper || cur == rig.spine4) return true;
 						if (cur == rig.mainroot) return false;
+						if (cur == rig.spinelower || cur == rig.spineupper || cur == rig.spine4) return true;
 					}
 					return false;
 				};
 				for (int i = 0; i < rig.count; ++i)
 				{
 					if (!is_upper_torso(i)) continue;
-					const float w = (i == rig.spinelower) ? 0.35f : (i == rig.spineupper ? 0.70f : 1.0f);
+					const float w = i == rig.spine4 ? 1.0f : (i == rig.spinelower) ? 0.35f : (i == rig.spineupper ? 0.70f : 1.0f);
 					out_bones[i].position[2] += applied_gait_drop * w;
 				}
 			}
