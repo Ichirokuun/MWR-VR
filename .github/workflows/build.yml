@@ -85,12 +85,8 @@ jobs:
       fail-fast: false
       matrix:
         configuration: [RelWithDebInfo, Release]
-    defaults:
-      run:
-        shell: bash
     env:
-      CONFIGURATION: ${{ matrix.configuration }}
-      MSBUILD_OPTIONS: -m:2 -v:minimal -p:Configuration=${{ matrix.configuration }} -p:Platform=x64 -p:PreferredToolArchitecture=x64 -p:CL_MPCount=4
+      MSBUILD_OPTIONS: /m:2 /v:minimal /p:Configuration=${{ matrix.configuration }} /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:CL_MPCount=4
     steps:
       - name: Check out source and dependencies
         uses: actions/checkout@v4
@@ -117,31 +113,36 @@ jobs:
       - name: Aggregate publication qualification
         if: ${{ !cancelled() && steps.projects.outcome == 'success' }}
         run: |
-          msbuild build/vr-aggregate-publication-tests.vcxproj $MSBUILD_OPTIONS
-          build/bin/x64/$CONFIGURATION/vr-tests/aggregate-publication/vr-aggregate-publication-tests.exe
+          msbuild build/vr-aggregate-publication-tests.vcxproj ${{ env.MSBUILD_OPTIONS }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/bin/x64/${{ matrix.configuration }}/vr-tests/aggregate-publication/vr-aggregate-publication-tests.exe
 
       - name: HUD draw regression probe
         if: ${{ !cancelled() && steps.projects.outcome == 'success' }}
         run: |
-          msbuild build/vr-d3d11-draw-indexed-probe.vcxproj $MSBUILD_OPTIONS
-          build/bin/x64/$CONFIGURATION/vr-tests/draw-indexed/vr-d3d11-draw-indexed-probe.exe
+          msbuild build/vr-d3d11-draw-indexed-probe.vcxproj ${{ env.MSBUILD_OPTIONS }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/bin/x64/${{ matrix.configuration }}/vr-tests/draw-indexed/vr-d3d11-draw-indexed-probe.exe
 
       - name: Knuckles instruction tests
         if: ${{ !cancelled() && steps.projects.outcome == 'success' && matrix.configuration != 'Release' }}
         run: |
-          msbuild build/vr-spatial-panel-tests.vcxproj $MSBUILD_OPTIONS
-          build/bin/x64/$CONFIGURATION/vr-tests/spatial-panel/vr-spatial-panel-tests.exe
+          msbuild build/vr-spatial-panel-tests.vcxproj ${{ env.MSBUILD_OPTIONS }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/bin/x64/${{ matrix.configuration }}/vr-tests/spatial-panel/vr-spatial-panel-tests.exe
 
       - name: Controller input regression tests
         if: ${{ !cancelled() && steps.projects.outcome == 'success' && matrix.configuration != 'Release' }}
         run: |
-          msbuild build/vr-controller-input-tests.vcxproj $MSBUILD_OPTIONS
-          build/bin/x64/$CONFIGURATION/vr-tests/controller-input/vr-controller-input-tests.exe
+          msbuild build/vr-controller-input-tests.vcxproj ${{ env.MSBUILD_OPTIONS }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          build/bin/x64/${{ matrix.configuration }}/vr-tests/controller-input/vr-controller-input-tests.exe
 
       # The skipped tests also fail on the original main branch: a zh-CN text is
       # missing and two expectations do not match the current pages.
       - name: Launcher tests
         if: ${{ !cancelled() && matrix.configuration == 'RelWithDebInfo' }}
+        shell: bash
         working-directory: src/launcher-ui
         run: |
           npm ci
