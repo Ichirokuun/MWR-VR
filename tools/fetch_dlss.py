@@ -13,28 +13,35 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-# Release v310.7.0.
-SOURCE = "https://raw.githubusercontent.com/NVIDIA/DLSS/a291cc7d2cc642a51566f3dfd5376f635cd1b284/"
+# Release v310.9.16; nvsdk_ngx_helpers_d3d.h needs at least v310.9.1.
+SOURCE = "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/"
 # Path in the SDK, folder in the target, Git blob ID of the content.
 FILES = [
-    ("include/nvsdk_ngx.h", "include", "97c87dc41a59a91d79702a95cbfb2691d3a7da2f"),
+    ("include/nvsdk_ngx.h", "include", "ae6b49174049eed69cc377b2fffd3c901651f764"),
     ("include/nvsdk_ngx_defs.h", "include", "807fa2475e90214f6846b9b4840be92e7bd66b5b"),
-    ("include/nvsdk_ngx_defs_dlssd.h", "include", "989e315623f70bf8f503e9b23d3043ee5dff8a66"),
-    ("include/nvsdk_ngx_defs_dlssg.h", "include", "8b2eeae0f3065aa94012bd3816d4ae85a05cd0cd"),
+    ("include/nvsdk_ngx_defs_dlssd.h", "include", "8b73e3f347fab4f315443869ad57eeeb61168d7f"),
+    ("include/nvsdk_ngx_defs_dlssg.h", "include", "367a3a05c952e6de062797490979fd4616de83e2"),
     ("include/nvsdk_ngx_defs_vk.h", "include", "f02503e1ce90e5320053ca10883883ae71100136"),
-    ("include/nvsdk_ngx_helpers.h", "include", "039c0799e94d037d57b84cb772db7f857b625bfc"),
-    ("include/nvsdk_ngx_helpers_dlssd.h", "include", "4e9c30f036be43bfe51c91e8a5d6a24bc218bfeb"),
+    ("include/nvsdk_ngx_helpers.h", "include", "e6a0f2581e1586240821afa7523a65a75654e847"),
+    ("include/nvsdk_ngx_helpers_cuda.h", "include", "251ba9d5fcf0800bbc3fbb5e8870c61739c6d98a"),
+    ("include/nvsdk_ngx_helpers_d3d.h", "include", "664f99d95d3f8375304dc558ec601a66635ade7b"),
+    ("include/nvsdk_ngx_helpers_dlssd.h", "include", "479c949ade46e1fcbef05f5e49ba8f5e6b359a03"),
     ("include/nvsdk_ngx_helpers_dlssd_cuda.h", "include", "cebba04f16e581bafe3d94d46b865f9b55e37147"),
+    ("include/nvsdk_ngx_helpers_dlssd_d3d.h", "include", "4e9c30f036be43bfe51c91e8a5d6a24bc218bfeb"),
     ("include/nvsdk_ngx_helpers_dlssd_vk.h", "include", "2fda1bbb62ba1b5b60010cf3949cef6fad61d2a2"),
-    ("include/nvsdk_ngx_helpers_dlssg.h", "include", "354314d9d4b3aaec1fe1ac6cd56663f3968500db"),
-    ("include/nvsdk_ngx_helpers_dlssg_vk.h", "include", "6aff83b8ac6a37c8fec71c61935a12f285036bf4"),
+    ("include/nvsdk_ngx_helpers_dlssg.h", "include", "45d7815ae1c0b79aa2fff88d543e6c5e22ebb8cf"),
+    ("include/nvsdk_ngx_helpers_dlssg_d3d.h", "include", "351245357a197aefb8c16189703ccc7656ded261"),
+    ("include/nvsdk_ngx_helpers_dlssg_vk.h", "include", "9db4ff7de4209495adceb56ab1c759d868200418"),
     ("include/nvsdk_ngx_helpers_vk.h", "include", "664ac5302ea62cb57cd03a3779cbe2fc0a418397"),
+    ("include/nvsdk_ngx_loader.h", "include", "13756a449673327b08dfc9e6715937636de4ca48"),
     ("include/nvsdk_ngx_params.h", "include", "014d9f4adec600ea3677947b7f98258da9f9c7fc"),
     ("include/nvsdk_ngx_params_dlssd.h", "include", "6950ed305ba4d2eba1a2eab3c6463fec9ce10e6d"),
     ("include/nvsdk_ngx_params_dlssg.h", "include", "69c6715e28456380a92e658a482d243f6c96b43e"),
+    ("include/nvsdk_ngx_standalone_common.h", "include", "e765305ff16f92714269410a76c2bac3ffdb76f8"),
+    ("include/nvsdk_ngx_standalone_cuda.h", "include", "98c248bbac9ec263564ae5fe7735db4a6afac1c5"),
     ("include/nvsdk_ngx_vk.h", "include", "70d895409132b68eff0d6027fb1ea2552d8c749b"),
-    ("lib/Windows_x86_64/rel/nvngx_dlss.dll", "bin", "dc5f2058fe755d10765514b7a4a33b45e0702992"),
-    ("lib/Windows_x86_64/x64/nvsdk_ngx_s.lib", "lib", "3a6fe22cddaf8e0b961d0b2e48b3596db80b0632"),
+    ("lib/Windows_x86_64/rel/nvngx_dlss.dll", "bin", "23c4672e4a31ef303e8f98ff4f0d146bd1718ccf"),
+    ("lib/Windows_x86_64/x64/nvsdk_ngx_s.lib", "lib", "dc416cf7c8c863dd2b3f0edc5f701fcd85c3f4f9"),
 ]
 
 
