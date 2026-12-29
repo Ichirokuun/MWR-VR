@@ -19,8 +19,11 @@ namespace vr::openxr::vulkan
 		Microsoft::WRL::ComPtr<IDXGIVkInteropDevice1> current;
 		std::atomic<IDXGIVkInteropDevice1*> guard{};
 
+		PFN_xrCreateSession original_create_session{};
+		PFN_xrDestroySession original_destroy_session{};
 		PFN_xrCreateSwapchain original_create_swapchain{};
 		PFN_xrDestroySwapchain original_destroy_swapchain{};
+		PFN_xrEnumerateSwapchainImages original_enumerate_images{};
 		PFN_xrAcquireSwapchainImage original_acquire{};
 		PFN_xrReleaseSwapchainImage original_release{};
 		PFN_xrBeginFrame original_begin_frame{};
@@ -153,10 +156,19 @@ namespace vr::openxr::vulkan
 			}
 		}
 
+		XrResult XRAPI_CALL create_session(XrInstance instance, const XrSessionCreateInfo* info, XrSession* out)
+		{ queue_lock lock(false); return original_create_session(instance, info, out); }
+		XrResult XRAPI_CALL destroy_session(XrSession session)
+		{ queue_lock lock(true); return original_destroy_session(session); }
 		XrResult XRAPI_CALL create_swapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* out)
 		{ queue_lock lock(false); return original_create_swapchain(session, info, out); }
 		XrResult XRAPI_CALL destroy_swapchain(XrSwapchain swapchain)
 		{ queue_lock lock(true); return original_destroy_swapchain(swapchain); }
+		// VDXR moves new images to their first layout here, with two submissions to
+		// our queue. A DXVK submission at the same moment crashed AMD's driver.
+		XrResult XRAPI_CALL enumerate_images(XrSwapchain swapchain, std::uint32_t capacity, std::uint32_t* count,
+			XrSwapchainImageBaseHeader* images)
+		{ queue_lock lock(false); return original_enumerate_images(swapchain, capacity, count, images); }
 		XrResult XRAPI_CALL acquire(XrSwapchain swapchain, const XrSwapchainImageAcquireInfo* info, std::uint32_t* index)
 		{ queue_lock lock(false); return original_acquire(swapchain, info, index); }
 		XrResult XRAPI_CALL release(XrSwapchain swapchain, const XrSwapchainImageReleaseInfo* info)
@@ -192,14 +204,20 @@ namespace vr::openxr::vulkan
 	{
 		current = value.interop;
 		bind_runtime_vulkan_imports();
+		original_create_session = dispatch.create_session;
+		original_destroy_session = dispatch.destroy_session;
 		original_create_swapchain = dispatch.create_swapchain;
 		original_destroy_swapchain = dispatch.destroy_swapchain;
+		original_enumerate_images = dispatch.enumerate_swapchain_images;
 		original_acquire = dispatch.acquire_swapchain_image;
 		original_release = dispatch.release_swapchain_image;
 		original_begin_frame = dispatch.begin_frame;
 		original_end_frame = dispatch.end_frame;
+		dispatch.create_session = create_session;
+		dispatch.destroy_session = destroy_session;
 		dispatch.create_swapchain = create_swapchain;
 		dispatch.destroy_swapchain = destroy_swapchain;
+		dispatch.enumerate_swapchain_images = enumerate_images;
 		dispatch.acquire_swapchain_image = acquire;
 		dispatch.release_swapchain_image = release;
 		dispatch.begin_frame = begin_frame;

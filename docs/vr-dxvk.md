@@ -40,9 +40,10 @@ device the OpenXR backend therefore uses `XR_KHR_vulkan_enable`
   is wrapped with `CreateTexture2DFromVkImage` as a render-target-only texture,
   so DXVK keeps it in `COLOR_ATTACHMENT_OPTIMAL`, the layout OpenXR uses.
   The rest of the D3D11 presentation path is unchanged.
-- xrCreate/DestroySwapchain, xrAcquire/ReleaseSwapchainImage and
-  xrBegin/EndFrame hold DXVK's submission-queue lock; release and end frame
-  flush DXVK's recorded work first.
+- xrCreate/DestroySession, xrCreate/DestroySwapchain, xrEnumerateSwapchainImages,
+  xrAcquire/ReleaseSwapchainImage and xrBegin/EndFrame hold DXVK's
+  submission-queue lock; release and destroy flush DXVK's recorded work first.
+  VDXR submits image layout transitions inside xrEnumerateSwapchainImages.
 
 The OpenVR backend (`component/vr/openvr_vulkan.cpp`) follows Proton's
 vrclient DXVK path: each eye texture and menu overlay texture goes to SteamVR
