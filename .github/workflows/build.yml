@@ -34,14 +34,7 @@ jobs:
       # premake5.lua expects the SDK beside the repository. It is not redistributed
       # here; see licenses/NVIDIA-DLSS.txt.
       - name: Fetch the NVIDIA DLSS SDK
-        shell: bash
-        run: |
-          git clone --quiet --depth 1 --filter=blob:none --no-checkout --branch v310.7.0 https://github.com/NVIDIA/DLSS.git ../dlss-sdk
-          git -C ../dlss-sdk checkout --quiet HEAD -- include lib/Windows_x86_64/x64/nvsdk_ngx_s.lib lib/Windows_x86_64/rel/nvngx_dlss.dll
-          test "$(git -C ../dlss-sdk rev-parse HEAD)" = "a291cc7d2cc642a51566f3dfd5376f635cd1b284"
-          mkdir -p ../ext/dlss/lib
-          cp -r ../dlss-sdk/include ../ext/dlss/
-          cp ../dlss-sdk/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib ../ext/dlss/lib/
+        run: python tools/fetch_dlss.py
 
       - name: Set up MSBuild
         uses: microsoft/setup-msbuild@v2
@@ -67,7 +60,7 @@ jobs:
       - name: Package client
         shell: bash
         run: |
-          cp ../dlss-sdk/lib/Windows_x86_64/rel/nvngx_dlss.dll build/bin/x64/${{ matrix.configuration }}/
+          cp ../ext/dlss/bin/nvngx_dlss.dll build/bin/x64/${{ matrix.configuration }}/
           python tools/build_installer.py ${{ matrix.configuration }}
 
       - name: Upload client
