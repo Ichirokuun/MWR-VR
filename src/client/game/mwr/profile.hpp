@@ -74,4 +74,14 @@ namespace game::mwr::profile
 		for (; part != input.end(); ++part) result /= *part;
 		return result;
 	}
+	// Checkpoints ("savegame.svg", its backup and temporary files, or a search for
+	// them) go to another folder; everything else of the profile stays shared.
+	inline fs::path separate_checkpoint(const fs::path& mapped, const fs::path& profile, const fs::path& folder)
+	{
+		if (mapped.parent_path() != fs::absolute(profile).lexically_normal()) return mapped;
+		auto file = mapped.filename().wstring();
+		for (auto& c : file) c = static_cast<wchar_t>(std::towlower(c));
+		if (!file.starts_with(L"savegame") && file.find(L".svg") == std::wstring::npos) return mapped;
+		return fs::absolute(folder).lexically_normal() / mapped.filename();
+	}
 }

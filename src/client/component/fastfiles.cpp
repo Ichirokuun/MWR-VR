@@ -1,6 +1,7 @@
 #include <std_include.hpp>
 #include "loader/component_loader.hpp"
 #include "fastfiles.hpp"
+#include "mod_loader/parts.hpp"
 #include <utils/hook.hpp>
 
 // MWR owns zone retirement and asset enumeration. H2 pool expansion, custom
@@ -29,6 +30,7 @@ namespace fastfiles::mwr_unload
 		void unload_stub(const unsigned short* zones, unsigned int count, bool create_default)
 		{
 			if (count) for (const auto callback : pre_unload_callbacks) callback();
+			mod_loader::zones::on_unload(zones, count);
 			unload_hook.invoke<void>(zones, count, create_default);
 		}
 	}

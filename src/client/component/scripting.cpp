@@ -9,7 +9,8 @@
 #include "console.hpp"
 #include "command.hpp"
 
-#include "gsc/script_loading.hpp"
+#include "mod_loader/mod_loader.hpp"
+#include "mod_loader/parts.hpp"
 
 #include "game/scripting/event.hpp"
 #include "game/scripting/functions.hpp"
@@ -201,7 +202,9 @@ namespace scripting
 
 			if (script_function_table_sort.find(filename) == script_function_table_sort.end())
 			{
-				const auto script = game::DB_FindXAssetHeader(game::ASSET_TYPE_SCRIPTFILE, current_scriptfile.data(), false).scriptfile;
+				const auto script = mod_loader::active()
+					? mod_loader::scripts::find(game::ASSET_TYPE_SCRIPTFILE, current_scriptfile.data(), false)
+					: game::DB_FindXAssetHeader(game::ASSET_TYPE_SCRIPTFILE, current_scriptfile.data(), false).scriptfile;
 				if (script)
 				{
 					const auto end = &script->bytecode[script->bytecodeLen];

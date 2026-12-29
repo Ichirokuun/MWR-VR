@@ -8,7 +8,6 @@
 
 #include <utils/io.hpp>
 #include <utils/hook.hpp>
-#include <utils/flags.hpp>
 #include <utils/properties.hpp>
 
 namespace filesystem
@@ -32,12 +31,6 @@ namespace filesystem
 			filesystem::register_path(utils::properties::get_appdata_path() / CLIENT_DATA_FOLDER);
 			filesystem::register_path(L".");
 			filesystem::register_path(L"overlord-mwr");
-
-			const auto mod_path = utils::flags::get_flag("mod");
-			if (mod_path.has_value())
-			{
-				throw std::runtime_error("The H2 mod-loader is unavailable in the MWR host. Install MWR LUI scripts under overlord-mwr/ui_scripts.");
-			}
 
 			utils::hook::invoke<void>(0x14040D890, name);
 		}

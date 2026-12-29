@@ -9,6 +9,7 @@ namespace game_data
 	{
 		const std::filesystem::path private_players = "overlord-mwr/profile/players2";
 		std::once_flag profile_ready;
+		std::filesystem::path checkpoint_folder; // Set before the game starts, if at all.
 
 		template <typename Char> class native_path
 		{
@@ -17,8 +18,10 @@ namespace game_data
 			{
 				if (!input || !*input) return;
 				const std::filesystem::path requested(input);
-				const auto mapped = game::mwr::profile::redirect("players2", private_players, requested);
+				auto mapped = game::mwr::profile::redirect("players2", private_players, requested);
 				if (mapped == requested) return;
+				if (!checkpoint_folder.empty())
+					mapped = game::mwr::profile::separate_checkpoint(mapped, private_players, checkpoint_folder);
 				if constexpr (std::is_same_v<Char, wchar_t>) value_ = mapped.wstring();
 				// Preserve relative ASCII paths when the installation itself has a
 				// Unicode name that the game's ANSI API cannot encode.
@@ -63,6 +66,12 @@ namespace game_data
 				source /= "default";
 			game::mwr::profile::seed(source, private_players, std::to_string(GetCurrentProcessId()));
 		});
+	}
+	void use_separate_checkpoints(const std::string& name)
+	{
+		const auto folder = private_players.parent_path() / "mods" / name;
+		std::filesystem::create_directories(folder);
+		checkpoint_folder = folder;
 	}
 	std::string get_config_file_path() { return (private_players / "config.cfg").generic_string(); }
 	std::string get_config_source_path()

@@ -8,7 +8,7 @@ MWR VR is an unofficial VR mod for the campaign of *Call of Duty: Modern Warfare
 
 ### **This is Beta 13, maintained by one person. Many features have been tested only on the maintainer's own machine, and stability is expected to be poor. Please treat it as a test build, not a finished product.**
 
-### **Mods made for the non-VR game are not expected to work with it.**
+### **Mods made for the non-VR game are not expected to work with it.** One h1-mod campaign mod can be loaded with `-mod mods/<name>` (experimental, see [Mod loader](docs/mod-loader.md)).
 
 ## Main Features
 

@@ -6,7 +6,7 @@ retained where already rebound to H1. This separates H2-specific dependencies;
 it does not claim all inherited infrastructure was rewritten from scratch or
 that the native game's renderer frontend was removed.
 
-- H2 GUI/debug-console, updater, mod-loader, custom GSC compiler/Lua runtime,
+- H2 GUI/debug-console, updater, mod-loader, GSC extension/Lua runtime,
   pool-expansion and other unported host components are excluded from the target.
 - The installer gates construction at compile time, before a legacy constructor
   can run. Runtime component admission remains a second check.
@@ -14,8 +14,11 @@ that the native game's renderer frontend was removed.
   language restart and achievement services.
 - Asset enumeration and zone retirement have a small MWR provider. H2 pool
   expansion/custom zone loading are excluded.
-- Script names/IDs use H1 catalogs. The host no longer links the H2 compiler or
-  constructs its GSC context. Native campaign GSC remains native.
+- component/mod_loader/ loads one h1-mod single player mod, only when -mod is on
+  the command line. See [mod loader](mod-loader.md).
+- Script names/IDs use H1 catalogs. The host does not link the H2 compiler. The H1
+  compiler is constructed only for a selected mod; otherwise native campaign GSC
+  remains native.
 - The MW2CR Shepherd-ending provider is explicitly absent from this build; it
   was not an admitted MWR component before this change.
 - game/mwr/ owns image constants, symbols and typed entry points. Historical

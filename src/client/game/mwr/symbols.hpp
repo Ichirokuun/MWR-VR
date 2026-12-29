@@ -44,6 +44,7 @@ namespace game
 	WEAK symbol<void(int localClientNum, int controllerIndex, const char* text)> Cmd_ExecuteSingleCommand{0x140376FF0 /* H2 0x14059ABA0 */};
 
 	WEAK symbol<void(errorParm code, const char* message, ...)> Com_Error{0x140384820 /* H2 0x1405A2D80 */};
+	WEAK symbol<int(char* dest, int size, const char* fmt, ...)> Com_sprintf{0x140429200};
 	WEAK symbol<void(char const* finalMessage)> Com_Shutdown{0x1403A6A50 /* H2 0x1405A62C0 */};
 	WEAK symbol<void()> Com_Quit_f{0x0 /* TODO(mwr) H2 0x1405A52A0 */};
 	WEAK symbol<bool()> Com_InFrontend{0x1400F6430 /* H2 0x140328BD0 */};
@@ -59,6 +60,7 @@ namespace game
 	WEAK symbol<int(const RawFile* rawfile)> DB_GetRawFileLen{0x1401F1F40 /* H2 0x140413D80 */};
 	WEAK symbol<int(const RawFile* rawfile, char* buf, int size)> DB_GetRawBuffer{0x1401F1E00 /* H2 0x140413C40 */};
 	WEAK symbol<XAssetEntry*(XAssetType type, XAssetHeader* header)> DB_LinkXAssetEntry1{0x0 /* TODO(mwr) H2 0x140414900 */};
+	WEAK symbol<DB_FileSysInterface*> db_fs{0x1425C1168};
 	WEAK symbol<bool(const char* zoneName)> DB_IsLocalized{0x1401F23C0 /* H2 0x1404141E0 */};
 	WEAK symbol<size_t(XAssetType type)> DB_GetXAssetTypeSize{0x1401BF8D0 /* H2 0x1403E40D0 */};
 	WEAK symbol<void(void* levelLoad, const char* name, 
@@ -232,6 +234,7 @@ namespace game
 
 	WEAK symbol<void()> Sys_ShowConsole{0x0 /* TODO(mwr) H2 0x140633080 */};
 	WEAK symbol<bool()> Sys_IsDatabaseReady2{0x1403AB100 /* H2 0x1405A9FE0 */};
+	WEAK symbol<HANDLE(Sys_Folder folder, const char* baseFilename)> Sys_CreateFile{0x14042C430};
 	WEAK symbol<int()> Sys_Milliseconds{0x140462B30 /* H2 0x140650720 */};
 	WEAK symbol<bool()> Sys_IsMainThread{0x0 /* TODO(mwr) H2 0x1405AA020 */};
 	WEAK symbol<void(int critSec)> Sys_EnterCriticalSection{0x0 /* TODO(mwr) H2 0x140624240 */};

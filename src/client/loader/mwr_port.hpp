@@ -26,6 +26,7 @@ namespace mwr_port
 		"dvars",
 		"logger",
 		"filesystem",
+		"mod_loader", // One h1-mod single player mod, only with "-mod mods/<name>" on the command line.
 		"scripting", // Builtin calls, entity fields and level lifetime (no GSC loading/Lua).
 		"notifies", // MWR VM dispatch + typed G_Damage filters, without the H2 Lua host.
 		"survey_heap", // 16 MB arena for the curl/hardware-survey heap (DXVK "Out of memory error (12)").

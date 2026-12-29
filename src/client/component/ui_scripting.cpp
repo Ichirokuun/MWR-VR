@@ -22,6 +22,7 @@
 
 #include "ui_scripting.hpp"
 #include "ui_script_modules.hpp"
+#include "mod_loader/mod_loader.hpp"
 #include "product.hpp"
 #include "campaign_unlock_request.hpp"
 #include "vr/settings.hpp"
@@ -135,11 +136,12 @@ namespace ui_scripting
 			}
 		}
 
-		void load_scripts()
+		// The mod's ui_scripts; the language folder overrides the general one.
+		void load_mod_scripts()
 		{
-			// Use the same overlay precedence as ordinary filesystem reads. A
-			// complete local package may coexist with the old AppData cache.
-			for (const auto& script : modules::discover(filesystem::get_search_paths_rev()))
+			std::vector<std::string> folders;
+			for (const auto& root : mod_loader::roots()) folders.insert(folders.begin(), root.generic_string());
+			for (const auto& script : modules::discover(folders))
 			{
 				std::string data{};
 				if (!utils::io::read_file(script.initializer, &data))
@@ -561,12 +563,13 @@ namespace ui_scripting
 
 			// MWR: printmemoryusage (H2 0x14031F470) not rebound. Only the shared
 			// helpers and the VR options menu load; the H2 updater, campaign unlock,
-			// subtitle profile and on-disk mod scripts stay off (not ported).
+			// subtitle profile and scripts outside a selected mod stay off (not ported).
 			load_script("lui_common", lui_common);
 			load_script("lua_json", lua_json);
 			load_script("lui_vr_height_art", lui_vr_height_art);
 			load_script("lui_vr_options", lui_vr_options);
 			load_script("lui_vr_gameplay", lui_vr_gameplay); // Native weapon ammo UI source adapter (Overlord vr_gameplay).
+			load_mod_scripts();
 		}
 
 		void try_start()

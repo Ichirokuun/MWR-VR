@@ -40,5 +40,7 @@ namespace game_data
 	std::string get_config_file_path();
 	std::string get_config_source_path();
 	void initialize_players_folder();
+	// Keep checkpoints of this mod out of the campaign's. Call before the game starts.
+	void use_separate_checkpoints(const std::string& name);
 	void* resolve_profile_import(const std::string& library, const std::string& name);
 }

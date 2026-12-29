@@ -271,6 +271,11 @@ return function()
 		includedirs {"./src/client", "./deps/lua"}
 		links {"lua"}
 
+	test_executable("mod-loader-tests", "mod-loader")
+		files {"./tests/mod_loader_tests.cpp", "./src/client/component/mod_loader/selection.hpp",
+			"./src/client/game/mwr/profile.hpp"}
+		includedirs {"./src/client"}
+
 	test_executable("vr-killfeed-audio-tests", "killfeed-audio")
 		files {"./tests/vr/killfeed_audio_tests.cpp", "./tests/vr/killfeed_audio_tests.lua"}
 		includedirs {"./deps/lua"}

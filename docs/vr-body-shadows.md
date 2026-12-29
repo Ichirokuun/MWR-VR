@@ -15,8 +15,7 @@ First-person "viewbody" models hang their arms from `tag_view`/`tag_torso`, besi
 the pelvis. `attach_loose_arms` joins that branch to the chest and normalizes the
 bind pose. Ordinary models keep their hierarchy and bind pose unchanged.
 
-The MWR host has no mod loader (see [host adaptations](mwr-host-adaptations.md)),
-so such models are found only if something else loads their zone.
+The [mod loader](mod-loader.md) loads such a mod.
 
 `vr_bodyBackOffset` (metres, -0.1 to 0.3, default 0, saved) moves the body further
 back from the eyes.
