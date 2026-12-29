@@ -12,6 +12,7 @@
 #include "scripted_motion.hpp"
 #include "native_player_life.hpp"
 #include "weapon_carry_runtime.hpp"
+#include "../first_person_size.hpp"
 #include "../head_pose_bridge.hpp"
 #include "../controller_input.hpp"
 #include "../engine_stereo_view.hpp"
@@ -96,6 +97,8 @@ namespace vr::gameplay::full_body
 		bool cut_ready{};
 		bool fold_own_arms{}; // Not all could be cut off.
 		std::string arms_note;
+		std::array<float, 2> sleeve_ends{}; // Past each shoulder, for the status.
+		std::array<float, 2> arms_pull{}; // Draws sleeves which could not be trimmed back into the torso.
 		std::chrono::steady_clock::time_point last_solve_at{};
 
 		struct published_pose
@@ -438,6 +441,7 @@ namespace vr::gameplay::full_body
 			cut_ready = false;
 			fold_own_arms = false;
 			arms_note.clear();
+			arms_pull = {};
 			equipment::torso_clearance = 0.f;
 			equipment::torso_drop = 0.f;
 			last_solve_at = {};
@@ -489,20 +493,16 @@ namespace vr::gameplay::full_body
 
 			game::XModel* found{};
 			body_rig next_rig{};
+			auto sleeves = weapons::viewmodel_visibility::sleeve_starts(hands_m);
+			for (auto& start : sleeves) if (start) *start *= first_person_size::value();
 			for (const auto& c : find_body_models(hands_model_name))
 			{
 				if (!extract_rig(c.model, next_rig)) { reject(c, next_rig.rejection); continue; }
 
-				// Cut at the elbows + neck/head so the solid deltoid, armpit, and upper-arm
-				// sleeve stay intact and overlap smoothly into the VR viewhands sleeve (zero gap),
-				// while forearms/hands/head never clip the camera or weapon.
-				constexpr std::array<std::string_view, 5> cut_roots{
-					"j_elbow_le", "j_elbow_ri", "j_neck", "j_head", "j_helmet"
-				};
-				unsigned marker_bone{};
-				bool arms_removed{};
-				std::string note;
-				const bool cut = weapons::viewmodel_visibility::prepare_skinned_body_cut(c.model, cut_roots, marker_bone, arms_removed, note);
+				// Each sleeve ends just inside the VR arm's sleeve: no gap at the shoulder,
+				// and never two sleeves around one arm. The head never clips the camera.
+				constexpr std::array<std::string_view, 3> head_bones{"j_neck", "j_head", "j_helmet"};
+				const auto trimmed = weapons::viewmodel_visibility::prepare_trimmed_body(c.model, head_bones, sleeves);
 				if (c.model == active_model && c.model->baseMat == active_bind && skeleton.valid()) return;
 
 				if (skeleton.valid() || shadow_skeleton.valid() || shadow_head.valid())
@@ -518,13 +518,13 @@ namespace vr::gameplay::full_body
 				active_bind = nullptr;
 				active_model_name.clear();
 
-				cut_ready = cut;
 				// These bodies have the same hands as the VR ones. Never show both.
-				fold_own_arms = !arms_removed && (c.counterpart || c.score < 0);
-				arms_note = fold_own_arms ? note : std::string{};
-				cut_mask = {};
-				if (cut_ready && marker_bone < 256)
-					cut_mask[marker_bone / 32] |= 0x80000000u >> (marker_bone % 32);
+				fold_own_arms = !trimmed.complete && (c.counterpart || c.score < 0);
+				arms_note = fold_own_arms ? trimmed.note : std::string{};
+				sleeve_ends = trimmed.ends;
+				arms_pull = fold_own_arms ? trimmed.pull : std::array<float, 2>{};
+				cut_ready = trimmed.ready && arms_pull == std::array<float, 2>{};
+				cut_mask = cut_ready ? trimmed.mask : weapons::part_mask{};
 
 				if (skeleton.create(c.model, pose_provider_lag, pose_observer_visibility))
 				{
@@ -567,7 +567,7 @@ namespace vr::gameplay::full_body
 			active_model_name = found->name ? found->name : "";
 			rig = next_rig;
 			ik_solver.reset();
-			state_reason = cut_ready ? "ready (elbow/neck cut)" : "ready (uncut)";
+			state_reason = cut_ready ? "ready (sleeves/head cut)" : "ready (uncut)";
 			console::info("[VR full body] Using %s for hands %s\n", active_model_name.c_str(),
 				hands_model_name.empty() ? "none" : hands_model_name.c_str());
 			if (fold_own_arms) console::info("[VR full body] Own arms tucked away: %s\n", arms_note.c_str());
@@ -699,7 +699,7 @@ namespace vr::gameplay::full_body
 			if (fold_own_arms)
 			{
 				auto folded = solved;
-				fold_arms(rig, out.scale, {folded.data(), size_t(rig.count)});
+				fold_arms(rig, out.scale, {folded.data(), size_t(rig.count)}, arms_pull);
 				to_native(folded, seen);
 			}
 			else seen = mats;
@@ -846,6 +846,7 @@ namespace vr::gameplay::full_body
 			p.feet[0][0], p.feet[0][1], p.feet[0][2],
 			p.feet[1][0], p.feet[1][1], p.feet[1][2]) +
 			(rejected_models.empty() ? std::string{} : "  rejected: " + rejected_models + '\n') +
+			std::format("  sleeves end at {:.1f}/{:.1f}{}\n", sleeve_ends[0], sleeve_ends[1], arms_pull[0] > 0 || arms_pull[1] > 0 ? ", drawn back" : "") +
 			(fold_own_arms ? "  own arms tucked away: " + arms_note + '\n' : std::string{}) +
 			(loaded_bodies.empty() ? std::string{} : "  mod bodies:" + loaded_bodies + '\n') + lamp_shadow::status();
 	}

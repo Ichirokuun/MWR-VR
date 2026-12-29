@@ -17,11 +17,15 @@ bind pose. Ordinary models keep their hierarchy and bind pose unchanged. These
 bodies may also leave out `j_spine4`, `j_neck` or a single root bone; the highest
 spine bone then carries the chest.
 
-A viewbody has the same hands as the VR ones. `prepare_skinned_body_cut` removes its
-forearms. If a surface of the nearest LOD cannot be cut, `fold_arms` keeps the upper
-arms, turns the forearms back inside them and places the hands inside the chest, so two
-pairs of hands are never shown and the shoulders still meet the VR arms. The shadow copy
-keeps the real arm pose either way.
+The VR hands bring their own sleeves. `prepare_trimmed_body` ends the body's sleeves just
+inside them and removes the rest of its arms and its head, so there is no gap at the
+shoulder and two sleeves never show through each other. `sleeve_trim.hpp` measures where
+the hand model's sleeve goes all the way round and moves the corners at the cut onto an
+even cuff. The game's own model data is not changed.
+
+If a glove of a mod's body cannot be cut, `fold_arms` places it inside the chest. If a
+sleeve cannot be trimmed, the upper arm is drawn back into the torso instead. The shadow
+copy keeps the real arm pose either way.
 
 The MWR host has no mod loader (see [host adaptations](mwr-host-adaptations.md)),
 so such models are found only if something else loads their zone.

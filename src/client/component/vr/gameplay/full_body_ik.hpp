@@ -279,9 +279,10 @@ namespace vr::gameplay::full_body
 	}
 
 	// The VR hands draw their own arms. Where the body's own cannot be cut off, the
-	// upper arm stays, so the shoulder joins the VR arm. The forearm turns back inside
-	// it and the hand (and a head) goes into the chest: nobody sees two pairs of hands.
-	inline void fold_arms(const body_rig& rig, float s, std::span<bone> pose) noexcept
+	// forearm turns back inside the upper arm and the hand (and a head) goes into the
+	// chest: nobody sees two pairs of hands. A sleeve which could not be trimmed moves
+	// back into the torso by `pull`, so it still ends where the VR arm's begins.
+	inline void fold_arms(const body_rig& rig, float s, std::span<bone> pose, const std::array<float, 2>& pull = {}) noexcept
 	{
 		if (!rig.valid || static_cast<int>(pose.size()) < rig.count) return;
 		const auto at = [&](int i) { return rig.bind[i].position; };
@@ -320,6 +321,8 @@ namespace vr::gameplay::full_body
 			const vec back = sub(pose[arm.shoulder].position, pose[arm.elbow].position);
 			if (length(now) > 0.5f && length(back) > 0.5f)
 				carry(arm.elbow, from_to(unit(now), unit(back)), pose[arm.elbow].position);
+			if (length(back) > 0.5f)
+				carry(arm.shoulder, {0.f, 0.f, 0.f, 1.f}, add(pose[arm.shoulder].position, scale(unit(back), pull[side])));
 			fold(arm.wrist, forearm, inside);
 		}
 		fold(rig.head, {0.f, 0.f, -1.f}, sub(shoulders, {0.f, 0.f, 9.f}));
