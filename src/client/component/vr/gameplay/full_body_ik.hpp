@@ -278,8 +278,9 @@ namespace vr::gameplay::full_body
 		return true;
 	}
 
-	// The VR hands draw their own arms. Where the body's own cannot be cut off, this
-	// moves them (and a head) inside the chest, so nobody sees two pairs of hands.
+	// The VR hands draw their own arms. Where the body's own cannot be cut off, the
+	// upper arm stays, so the shoulder joins the VR arm. The forearm turns back inside
+	// it and the hand (and a head) goes into the chest: nobody sees two pairs of hands.
 	inline void fold_arms(const body_rig& rig, float s, std::span<bone> pose) noexcept
 	{
 		if (!rig.valid || static_cast<int>(pose.size()) < rig.count) return;
@@ -287,13 +288,9 @@ namespace vr::gameplay::full_body
 		const quat chest = normalize(multiply(pose[rig.spine4].rotation, conjugate(rig.bind[rig.spine4].rotation)));
 		const vec origin = pose[rig.spine4].position;
 		const vec shoulders = scale(add(at(rig.arms[0].shoulder), at(rig.arms[1].shoulder)), 0.5f);
-		// Rigidly moves a bone with everything below it. "Along" ends up pointing down.
-		const auto fold = [&](int root, vec along, vec inside)
+		// Rigidly moves a bone with everything below it.
+		const auto carry = [&](int root, quat turn, vec position)
 		{
-			if (root < 0) return;
-			const quat target = normalize(multiply(chest, multiply(from_to(unit(along), {0.f, 0.f, -1.f}), rig.bind[root].rotation)));
-			const vec position = add(origin, rotate(chest, scale(sub(inside, at(rig.spine4)), s)));
-			const quat turn = normalize(multiply(target, conjugate(pose[root].rotation)));
 			const vec from = pose[root].position;
 			for (int i = 0; i < rig.count; ++i)
 			{
@@ -304,15 +301,25 @@ namespace vr::gameplay::full_body
 				pose[i].rotation = normalize(multiply(turn, pose[i].rotation));
 			}
 		};
+		// "Along" ends up pointing down.
+		const auto fold = [&](int root, vec along, vec inside)
+		{
+			if (root < 0) return;
+			const quat target = normalize(multiply(chest, multiply(from_to(unit(along), {0.f, 0.f, -1.f}), rig.bind[root].rotation)));
+			carry(root, normalize(multiply(target, conjugate(pose[root].rotation))),
+				add(origin, rotate(chest, scale(sub(inside, at(rig.spine4)), s))));
+		};
 		for (int side = 0; side < 2; ++side)
 		{
 			const auto& arm = rig.arms[side];
 			const vec inside{shoulders[0], (side ? -0.5f : 0.5f) * rig.shoulder_half_width, shoulders[2] - 2.f};
 			const vec down{0.f, 0.f, -1.f};
-			fold(arm.shoulder, arm.elbow >= 0 ? sub(at(arm.elbow), at(arm.shoulder)) : down, inside);
-			if (arm.elbow < 0) continue;
-			const vec forearm = arm.wrist >= 0 ? sub(at(arm.wrist), at(arm.elbow)) : down;
-			fold(arm.elbow, forearm, inside);
+			if (arm.elbow < 0 || arm.wrist < 0) { fold(arm.shoulder, down, inside); continue; }
+			const vec forearm = sub(at(arm.wrist), at(arm.elbow));
+			const vec now = rotate(normalize(multiply(pose[arm.elbow].rotation, conjugate(rig.bind[arm.elbow].rotation))), forearm);
+			const vec back = sub(pose[arm.shoulder].position, pose[arm.elbow].position);
+			if (length(now) > 0.5f && length(back) > 0.5f)
+				carry(arm.elbow, from_to(unit(now), unit(back)), pose[arm.elbow].position);
 			fold(arm.wrist, forearm, inside);
 		}
 		fold(rig.head, {0.f, 0.f, -1.f}, sub(shoulders, {0.f, 0.f, 9.f}));

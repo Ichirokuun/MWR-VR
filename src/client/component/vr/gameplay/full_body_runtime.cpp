@@ -570,7 +570,7 @@ namespace vr::gameplay::full_body
 			state_reason = cut_ready ? "ready (elbow/neck cut)" : "ready (uncut)";
 			console::info("[VR full body] Using %s for hands %s\n", active_model_name.c_str(),
 				hands_model_name.empty() ? "none" : hands_model_name.c_str());
-			if (fold_own_arms) console::info("[VR full body] Arms folded into the chest: %s\n", arms_note.c_str());
+			if (fold_own_arms) console::info("[VR full body] Own arms tucked away: %s\n", arms_note.c_str());
 			if (!rejected_models.empty()) console::info("[VR full body] Not usable: %s\n", rejected_models.c_str());
 		}
 
@@ -846,7 +846,7 @@ namespace vr::gameplay::full_body
 			p.feet[0][0], p.feet[0][1], p.feet[0][2],
 			p.feet[1][0], p.feet[1][1], p.feet[1][2]) +
 			(rejected_models.empty() ? std::string{} : "  rejected: " + rejected_models + '\n') +
-			(fold_own_arms ? "  arms folded: " + arms_note + '\n' : std::string{}) +
+			(fold_own_arms ? "  own arms tucked away: " + arms_note + '\n' : std::string{}) +
 			(loaded_bodies.empty() ? std::string{} : "  mod bodies:" + loaded_bodies + '\n') + lamp_shadow::status();
 	}
 

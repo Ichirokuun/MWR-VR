@@ -22,13 +22,14 @@ namespace vr::controller_input
 
 	// Runtime-only history: coalesce short taps between command reads without an
 	// unbounded event queue. Generation prevents replay across lost input/focus.
+	// A button held on both sides of a stalled frame (loading) was never lost.
 	class digital_sampler
 	{
 	public:
 		digital_action sample(bool active, bool down, clock::time_point now) noexcept
 		{
 			if (active && (!value_.active || now < last_time_ ||
-				now - last_time_ > std::chrono::milliseconds(150)))
+				(!value_.down && now - last_time_ > std::chrono::milliseconds(150))))
 			{
 				++value_.generation;
 				value_.down = false;
