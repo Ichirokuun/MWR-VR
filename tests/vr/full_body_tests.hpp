@@ -74,7 +74,7 @@ namespace full_body_tests
 		for (int i = 0; i < native.count; ++i) in_order &= native.order[i] == i && apart(native.bind[i].position, ordinary.binds[i].position) == 0;
 		check(in_order, "ordinary bodies keep their hierarchy and bind pose");
 
-		const auto run_solver = [&](const skeleton& model, float offset, std::vector<bone>& pose)
+		const auto run_solver = [&](const skeleton& model, float offset, std::vector<bone>& pose, float drop = 0)
 		{
 			body_rig rig{};
 			if (!model.bind(rig)) return false;
@@ -86,6 +86,10 @@ namespace full_body_tests
 			in.vr_arm_elbow = {{{104, 60, 54}, {104, 40, 54}}};
 			in.vr_arm_wrist = {{{114, 56, 56}, {114, 44, 56}}};
 			pose.assign(std::size_t(rig.count), {});
+			for (auto* joints : {&in.vr_arm_shoulder, &in.vr_arm_elbow, &in.vr_arm_wrist}) for (auto& p : *joints) p[2] -= drop;
+			in.head_position[2] -= drop;
+			in.ducked = drop > 0;
+			if (drop > 0) { in.head_forward = {.8f, 0, -.6f}; in.head_up = {.6f, 0, .8f}; }
 			solver_output out{};
 			bool ok = true;
 			for (int frame = 0; frame < 40; ++frame) { in.head_position[0] += .8f; for (auto* joints : {&in.vr_arm_shoulder, &in.vr_arm_elbow, &in.vr_arm_wrist}) for (auto& p : *joints) p[0] += .8f; ok &= ik.solve(rig, in, pose, out); }
@@ -112,9 +116,38 @@ namespace full_body_tests
 			for (const auto& b : pose) for (float x : b.position) finite &= std::isfinite(x) && std::abs(x) < 300;
 			check(finite, "a body with one spine bone is still solved");
 			auto bad = ordinary; bad.names[5] = "missing";
-			auto unnamed = ordinary; unnamed.names[10] = "missing";
+			auto unnamed = ordinary; unnamed.names[1] = "missing";
 			body_rig rig{};
-			check(!bad.bind(rig) && !unnamed.bind(rig), "full body rejects missing legs or chest");
+			check(!bad.bind(rig) && rig.rejection && !unnamed.bind(rig) && rig.rejection && ordinary.bind(rig) && !rig.rejection,
+				"full body rejects missing legs or pelvis and says why");
+		}
+		// Bodies made for the first-person camera may leave out the upper spine and neck.
+		for (const int kept : {2, 1, 0})
+		{
+			auto model = first_person_body();
+			for (auto& name : model.names)
+				if (name == "j_spine4" || name == "j_neck" || name == "j_head" || (name == "j_spineupper" && kept < 2) || (name == "j_spinelower" && kept < 1)) name = "j_other";
+			body_rig rig{};
+			bool good = model.bind(rig) && !rig.has_spine4;
+			for (const float drop : {0.f, 20.f})
+			{
+				std::vector<bone> pose, expected;
+				good = run_solver(ordinary, 0, expected, drop) && run_solver(model, 0, pose, drop) && good;
+				for (const std::string_view name : {"j_mainroot", "j_hip_le", "j_hip_ri", "j_knee_le", "j_knee_ri", "j_ankle_le", "j_ankle_ri",
+					"j_shoulder_le", "j_shoulder_ri", "j_elbow_le", "j_elbow_ri", "j_wrist_le", "j_wrist_ri"})
+					good = good && apart(expected[std::size_t(ordinary.find(name))].position, pose[std::size_t(model.find(name))].position) < 2.5f;
+			}
+			check(good, "a body without upper spine bones stands and crouches like a squad member");
+		}
+		{
+			// The camera branch as a second root.
+			auto model = first_person_body();
+			model.parents[std::size_t(model.find("tag_view"))] = -1;
+			std::vector<bone> pose;
+			bool same = run_solver(model, 0, pose);
+			for (std::size_t i = 1; same && i < ordinary.names.size(); ++i)
+				same = apart(reference[i].position, pose[std::size_t(model.find(ordinary.names[i]))].position) < .02f;
+			check(same, "arms under a second root still belong to the chest");
 		}
 		{
 			std::vector<bone> back;
@@ -129,6 +162,8 @@ namespace full_body_tests
 			counterpart_score("h2_gfl_m4a1_viewhands", "h2_gfl_m4a1_body") > 0, "mod hands select the body with their own name");
 		check(!counterpart_score("h2_gfl_m4a1_viewhands", "h2_gfl_m4_sopmod_ii_viewbody") && !counterpart_score("h2_gfl_m4_sopmod_ii_viewhands", "h2_gfl_m4_sopmod_ii_viewbody_uaz") &&
 			!counterpart_score("h2_gfl_m4a1_viewhands", "h2_gfl_m4a1_head") && !counterpart_score("viewhands_h1_sas_ct", "worldbody_h1_sas_ct") &&
+			!counterpart_score("h2_gfl_m4a1_viewhands", "h2_gfl_m4a1_viewbody_player") &&
+			counterpart_score("h2_gfl_m4a1_viewhands_player", "h2_gfl_m4a1_viewbody") > 0 && !counterpart_score("viewhands_player_usmc", "viewbody_usmc") &&
 			!counterpart_score("", "viewbody") && !counterpart_score("viewhands", "viewbody"), "other characters and native hands have no counterpart");
 		check(counterpart_head("h2_gfl_m4a1_viewhands", "h2_gfl_m4a1_head") && !counterpart_head("h2_gfl_m4a1_viewhands", "h2_gfl_suomi_head") &&
 			!counterpart_head("viewhands_player_usmc", "head"), "mod hands select their own head");

@@ -13,7 +13,13 @@ else uses the ordinary ranking of soldiers.
 
 First-person "viewbody" models hang their arms from `tag_view`/`tag_torso`, beside
 the pelvis. `attach_loose_arms` joins that branch to the chest and normalizes the
-bind pose. Ordinary models keep their hierarchy and bind pose unchanged.
+bind pose. Ordinary models keep their hierarchy and bind pose unchanged. These
+bodies may also leave out `j_spine4`, `j_neck` or a single root bone; the highest
+spine bone then carries the chest.
+
+A viewbody has the same hands as the VR ones. It is only used if its own forearms
+could be cut from every surface of the nearest LOD (`prepare_skinned_body_cut`);
+otherwise the next match is tried, so two pairs of hands are never shown.
 
 The [mod loader](mod-loader.md) loads such a mod.
 
@@ -41,8 +47,10 @@ level are covered, not effect lights.
 
 ## Diagnostics and acceptance
 
-`vr_fullbody_status` reports the selected body, matching models with an unsupported
-skeleton, and the lamp table state, linked objects and lamps in reach.
+`vr_fullbody_status` reports the selected body and hands, better matches which were
+rejected and why, the mod bodies loaded in the level, and the lamp table state,
+linked objects and lamps in reach. The skeletons of rejected matches are saved to
+`minidumps/overlord-body.txt`.
 `native_high` should stay close to zero.
 
 `tests/vr/full_body_tests.hpp` covers skeletons, model names, eye suppression and the
