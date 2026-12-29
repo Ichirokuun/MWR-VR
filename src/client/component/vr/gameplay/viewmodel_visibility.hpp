@@ -4,6 +4,7 @@
 namespace game { struct XModel; struct XSurface; }
 #include <array>
 #include "viewmodel_policy.hpp"
+#include <optional>
 #include <string>
 
 namespace vr::gameplay::weapons::viewmodel_visibility
@@ -11,11 +12,16 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 	// Main asset-owner preparation; read-only source metadata, immutable GPU subset.
 	bool prepare_skinned_part(game::XModel* model,std::string_view bone,bool subtree = false);
 	bool prepare_skinned_parts(game::XModel* model,std::span<const std::string_view> bones,bool subtree);
-	// Multi-LOD permissive skinned cut for full-body player models (hides arms/neck
-	// subtrees on the player's own DObj without affecting NPCs using the same XModel).
-	// "Complete" means no forearm surface of the nearest LOD had to be left uncut;
-	// otherwise the note names the first one. A model without forearms is complete.
-	bool prepare_skinned_body_cut(game::XModel* model,std::span<const std::string_view> root_bones,unsigned& marker_bone,bool& complete,std::string& note);
+	// Where the closed sleeves of a hands model begin past its shoulders (left, right).
+	std::array<std::optional<float>,2> sleeve_starts(game::XModel* hands);
+	// Ends a full body's sleeves `ends` past its shoulders and drops the rest of its
+	// arms and everything on the `hidden` bones, on the player's own object only.
+	// Publish `mask` as skinned_groups to use it. complete: nothing past the ends was
+	// kept; otherwise note names the first surface which was. If that is a sleeve, the
+	// pose has to draw it back by `pull`, without the trimmed surfaces.
+	struct trimmed_body { bool ready{}, complete{}; part_mask mask{}; std::array<float,2> ends{}, pull{}; std::string note; };
+	trimmed_body prepare_trimmed_body(game::XModel* body,std::span<const std::string_view> hidden,
+		const std::array<std::optional<float>,2>& tracked_starts);
 	struct skin_state {const void* object{};float model_scale{1.f};bool size_failed{};};
 	skin_state skin_object(const void* object) noexcept;
 	void restore_skin_object(skin_state) noexcept;

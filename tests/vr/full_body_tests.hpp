@@ -172,6 +172,19 @@ namespace full_body_tests
 				inside &= apart(way(arm.shoulder, {0, 0, 1}), hands::unit(hands::rotate(hands::normalize(hands::multiply(pose[arm.shoulder].rotation, hands::conjugate(rig.bind[arm.shoulder].rotation))), {0, 0, 1}))) < .001f;
 			}
 			check(inside, "forearms which cannot be cut off turn back inside the upper arms");
+			auto pulled = pose;
+			fold_arms(rig, 60.f / (rig.neck_height + 5.f), pulled, {4.f, 6.f});
+			const auto below = [&](int bone, int root) { while (bone >= 0 && bone != root) bone = rig.parent[bone]; return bone >= 0; };
+			bool back = hidden;
+			for (std::size_t i = 0; back && i < pulled.size(); ++i)
+			{
+				const int side = below(int(i), rig.arms[1].shoulder);
+				const auto& arm = rig.arms[side];
+				const bool moved = below(int(i), arm.shoulder) && !below(int(i), arm.wrist);
+				const auto away = hands::scale(hands::unit(hands::sub(folded[arm.shoulder].position, folded[arm.elbow].position)), moved ? (side ? 6.f : 4.f) : 0.f);
+				back = apart(pulled[i].position, hands::add(folded[i].position, away)) < .01f;
+			}
+			check(back, "a sleeve which cannot be trimmed only moves back along itself");
 		}
 		{
 			// The camera branch as a second root.
