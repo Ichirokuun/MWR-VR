@@ -139,6 +139,29 @@ namespace full_body_tests
 			}
 			check(good, "a body without upper spine bones stands and crouches like a squad member");
 		}
+		for (const float drop : {0.f, 20.f}) for (const auto& model : {ordinary, first_person_body(2.1f, {30, -20, -60})})
+		{
+			// Arms which cannot be cut off hang inside the chest and nothing else moves.
+			body_rig rig{};
+			std::vector<bone> pose;
+			bool hidden = model.bind(rig) && run_solver(model, 0, pose, drop);
+			auto folded = pose;
+			fold_arms(rig, 60.f / (rig.neck_height + 5.f), folded);
+			const auto chest = std::size_t(model.find("j_spine4")), hips = std::size_t(model.find("j_mainroot"));
+			for (std::size_t i = 0; hidden && i < folded.size(); ++i)
+			{
+				const auto name = model.names[i];
+				const auto has = [&](std::string_view text) { return name.find(text) != std::string_view::npos; };
+				if (!has("shoulder") && !has("elbow") && !has("wrist") && !has("index") && !has("j_head"))
+				{ hidden = apart(folded[i].position, pose[i].position) == 0; continue; }
+				const auto top = folded[chest].position, line = hands::sub(folded[hips].position, top);
+				const auto offset = hands::sub(folded[i].position, top);
+				const float along = hands::dot(offset, line) / hands::dot(line, line);
+				hidden = along > -.4f && along < 1.f && apart(offset, hands::scale(line, along)) < 6;
+			}
+			const auto reach = [&](const std::vector<bone>& p, std::string_view a, std::string_view b) { return apart(p[std::size_t(model.find(a))].position, p[std::size_t(model.find(b))].position); };
+			check(hidden && reach(folded, "j_shoulder_le", "j_elbow_le") < .01f && reach(folded, "j_elbow_ri", "j_wrist_ri") < .01f && std::abs(reach(folded, "j_wrist_le", "j_index_le") - reach(pose, "j_wrist_le", "j_index_le")) < .01f, "arms which cannot be cut off are folded into the chest");
+		}
 		{
 			// The camera branch as a second root.
 			auto model = first_person_body();

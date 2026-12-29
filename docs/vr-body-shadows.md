@@ -17,9 +17,10 @@ bind pose. Ordinary models keep their hierarchy and bind pose unchanged. These
 bodies may also leave out `j_spine4`, `j_neck` or a single root bone; the highest
 spine bone then carries the chest.
 
-A viewbody has the same hands as the VR ones. It is only used if its own forearms
-could be cut from every surface of the nearest LOD (`prepare_skinned_body_cut`);
-otherwise the next match is tried, so two pairs of hands are never shown.
+A viewbody has the same hands as the VR ones. `prepare_skinned_body_cut` removes its
+forearms. If a surface of the nearest LOD cannot be cut, `fold_arms` places both arms
+inside the chest instead, so two pairs of hands are never shown. The shadow copy
+keeps the real arm pose either way.
 
 The MWR host has no mod loader (see [host adaptations](mwr-host-adaptations.md)),
 so such models are found only if something else loads their zone.

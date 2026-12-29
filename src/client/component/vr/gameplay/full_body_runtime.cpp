@@ -94,6 +94,8 @@ namespace vr::gameplay::full_body
 		solver ik_solver;
 		weapons::part_mask cut_mask{};
 		bool cut_ready{};
+		bool fold_own_arms{}; // Not all could be cut off.
+		std::string arms_note;
 		std::chrono::steady_clock::time_point last_solve_at{};
 
 		struct published_pose
@@ -434,6 +436,8 @@ namespace vr::gameplay::full_body
 			hands::solved_arms_bridge::reset();
 			cut_mask = {};
 			cut_ready = false;
+			fold_own_arms = false;
+			arms_note.clear();
 			equipment::torso_clearance = 0.f;
 			equipment::torso_drop = 0.f;
 			last_solve_at = {};
@@ -497,9 +501,8 @@ namespace vr::gameplay::full_body
 				};
 				unsigned marker_bone{};
 				bool arms_removed{};
-				const bool cut = weapons::viewmodel_visibility::prepare_skinned_body_cut(c.model, cut_roots, marker_bone, arms_removed);
-				// These bodies have the same hands as the VR ones. Never show both.
-				if ((c.counterpart || c.score < 0) && !arms_removed) { reject(c, "its own arms cannot be hidden"); continue; }
+				std::string note;
+				const bool cut = weapons::viewmodel_visibility::prepare_skinned_body_cut(c.model, cut_roots, marker_bone, arms_removed, note);
 				if (c.model == active_model && c.model->baseMat == active_bind && skeleton.valid()) return;
 
 				if (skeleton.valid() || shadow_skeleton.valid() || shadow_head.valid())
@@ -516,6 +519,9 @@ namespace vr::gameplay::full_body
 				active_model_name.clear();
 
 				cut_ready = cut;
+				// These bodies have the same hands as the VR ones. Never show both.
+				fold_own_arms = !arms_removed && (c.counterpart || c.score < 0);
+				arms_note = fold_own_arms ? note : std::string{};
 				cut_mask = {};
 				if (cut_ready && marker_bone < 256)
 					cut_mask[marker_bone / 32] |= 0x80000000u >> (marker_bone % 32);
@@ -564,6 +570,7 @@ namespace vr::gameplay::full_body
 			state_reason = cut_ready ? "ready (elbow/neck cut)" : "ready (uncut)";
 			console::info("[VR full body] Using %s for hands %s\n", active_model_name.c_str(),
 				hands_model_name.empty() ? "none" : hands_model_name.c_str());
+			if (fold_own_arms) console::info("[VR full body] Arms folded into the chest: %s\n", arms_note.c_str());
 			if (!rejected_models.empty()) console::info("[VR full body] Not usable: %s\n", rejected_models.c_str());
 		}
 
@@ -678,18 +685,24 @@ namespace vr::gameplay::full_body
 				return;
 			}
 
-			std::array<game::DObjAnimMat, 256> mats{};
-			for (int i = 0; i < rig.count; ++i)
+			const auto to_native = [&](const std::array<hands::bone, 256>& bones, std::array<game::DObjAnimMat, 256>& to)
 			{
-				mats[i].quat[0] = solved[i].rotation[0];
-				mats[i].quat[1] = solved[i].rotation[1];
-				mats[i].quat[2] = solved[i].rotation[2];
-				mats[i].quat[3] = solved[i].rotation[3];
-				mats[i].trans[0] = solved[i].position[0];
-				mats[i].trans[1] = solved[i].position[1];
-				mats[i].trans[2] = solved[i].position[2];
-				mats[i].transWeight = 2.f;
+				for (int i = 0; i < rig.count; ++i)
+				{
+					for (int n = 0; n < 4; ++n) to[i].quat[n] = bones[i].rotation[n];
+					for (int n = 0; n < 3; ++n) to[i].trans[n] = bones[i].position[n];
+					to[i].transWeight = 2.f;
+				}
+			};
+			std::array<game::DObjAnimMat, 256> mats{}, seen{};
+			to_native(solved, mats);
+			if (fold_own_arms)
+			{
+				auto folded = solved;
+				fold_arms(rig, out.scale, {folded.data(), size_t(rig.count)});
+				to_native(folded, seen);
 			}
+			else seen = mats;
 
 			if (stream_touch_verified && skeleton.object_ptr())
 			{
@@ -698,7 +711,7 @@ namespace vr::gameplay::full_body
 			}
 			const bool has_shadow_body = shadow_skeleton.valid();
 			// Visible cut torso+upper-arms+legs (VR eyes only when shadow_skeleton handles shadows).
-			if (!skeleton.submit({mats.data(), size_t(rig.count)},
+			if (!skeleton.submit({seen.data(), size_t(rig.count)},
 				has_shadow_body ? scene_models::no_cast_shadow : 0u, 1.f))
 			{
 				++rejections;
@@ -833,6 +846,7 @@ namespace vr::gameplay::full_body
 			p.feet[0][0], p.feet[0][1], p.feet[0][2],
 			p.feet[1][0], p.feet[1][1], p.feet[1][2]) +
 			(rejected_models.empty() ? std::string{} : "  rejected: " + rejected_models + '\n') +
+			(fold_own_arms ? "  arms folded: " + arms_note + '\n' : std::string{}) +
 			(loaded_bodies.empty() ? std::string{} : "  mod bodies:" + loaded_bodies + '\n') + lamp_shadow::status();
 	}
 
