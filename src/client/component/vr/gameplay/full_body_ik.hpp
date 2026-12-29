@@ -95,6 +95,7 @@ namespace vr::gameplay::full_body
 		std::array<vec, 2> shoulders{};       // Solved world shoulder anchors for VR arms
 		std::array<vec, 2> feet{};            // Solved world ankle positions (diagnostic)
 		vec pelvis{};
+		float scale{1.f};                     // Body size relative to the bind pose
 		float body_yaw{};
 		float crouch_blend{};
 		float prone_blend{};
@@ -275,6 +276,46 @@ namespace vr::gameplay::full_body
 		out.valid = true;
 		out.rejection = nullptr;
 		return true;
+	}
+
+	// The VR hands draw their own arms. Where the body's own cannot be cut off, this
+	// moves them (and a head) inside the chest, so nobody sees two pairs of hands.
+	inline void fold_arms(const body_rig& rig, float s, std::span<bone> pose) noexcept
+	{
+		if (!rig.valid || static_cast<int>(pose.size()) < rig.count) return;
+		const auto at = [&](int i) { return rig.bind[i].position; };
+		const quat chest = normalize(multiply(pose[rig.spine4].rotation, conjugate(rig.bind[rig.spine4].rotation)));
+		const vec origin = pose[rig.spine4].position;
+		const vec shoulders = scale(add(at(rig.arms[0].shoulder), at(rig.arms[1].shoulder)), 0.5f);
+		// Rigidly moves a bone with everything below it. "Along" ends up pointing down.
+		const auto fold = [&](int root, vec along, vec inside)
+		{
+			if (root < 0) return;
+			const quat target = normalize(multiply(chest, multiply(from_to(unit(along), {0.f, 0.f, -1.f}), rig.bind[root].rotation)));
+			const vec position = add(origin, rotate(chest, scale(sub(inside, at(rig.spine4)), s)));
+			const quat turn = normalize(multiply(target, conjugate(pose[root].rotation)));
+			const vec from = pose[root].position;
+			for (int i = 0; i < rig.count; ++i)
+			{
+				int p = i;
+				while (p >= 0 && p != root) p = rig.parent[p];
+				if (p < 0) continue;
+				pose[i].position = add(position, rotate(turn, sub(pose[i].position, from)));
+				pose[i].rotation = normalize(multiply(turn, pose[i].rotation));
+			}
+		};
+		for (int side = 0; side < 2; ++side)
+		{
+			const auto& arm = rig.arms[side];
+			const vec inside{shoulders[0], (side ? -0.5f : 0.5f) * rig.shoulder_half_width, shoulders[2] - 2.f};
+			const vec down{0.f, 0.f, -1.f};
+			fold(arm.shoulder, arm.elbow >= 0 ? sub(at(arm.elbow), at(arm.shoulder)) : down, inside);
+			if (arm.elbow < 0) continue;
+			const vec forearm = arm.wrist >= 0 ? sub(at(arm.wrist), at(arm.elbow)) : down;
+			fold(arm.elbow, forearm, inside);
+			fold(arm.wrist, forearm, inside);
+		}
+		fold(rig.head, {0.f, 0.f, -1.f}, sub(shoulders, {0.f, 0.f, 9.f}));
 	}
 
 	// Stateful full-body IK solver with procedural stepping, crouching, leaning,
@@ -1095,6 +1136,7 @@ namespace vr::gameplay::full_body
 			generation_ = in.generation;
 			out.valid = true;
 			out.pelvis = pelvis_pos;
+			out.scale = s;
 			out.body_yaw = body_yaw_ * 57.29577951308232f;
 			out.crouch_blend = crouch_blend_;
 			out.prone_blend = prone;

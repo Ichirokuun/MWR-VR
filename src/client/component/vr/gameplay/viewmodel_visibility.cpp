@@ -302,10 +302,10 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 		}
 		return found;
 	}
-	bool prepare_skinned_body_cut(game::XModel* source,std::span<const std::string_view> root_bones,unsigned& marker_bone,bool& complete)
+	bool prepare_skinned_body_cut(game::XModel* source,std::span<const std::string_view> root_bones,unsigned& marker_bone,bool& complete,std::string& note)
 	{
 		static_assert(sizeof(game::GfxPackedVertex) == 32);
-		marker_bone=0; complete=false;
+		marker_bone=0; complete=false; note="model data unavailable";
 		if (!alive.load() || !skin_ready.load() || root_bones.empty() || !scheduler::is_executing(scheduler::pipeline::main)) return false;
 		game::XModel model{};
 		if (!read(source,0,model) || !model.numBones || model.numBones>255 || !model.boneNames ||
@@ -368,18 +368,28 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 			}
 		}
 		bool found=false,arms_left=false;
+		note.clear();
 		for (unsigned lod=0;lod<static_cast<unsigned>(model.numLods);++lod)
 		{
 			const auto& info=model.lodInfo[lod];
-			if (!info.numsurfs || info.numsurfs>64 || !info.surfs) { arms_left|=lod==0; continue; }
+			if (!info.numsurfs || info.numsurfs>64 || !info.surfs)
+			{
+				if (lod==0) { arms_left=true; note=std::format("{} surfaces",info.numsurfs); }
+				continue;
+			}
 			for (unsigned i=0;i<info.numsurfs;++i)
 			{
 				const auto* src=info.surfs+i; game::XSurface s{};
-				if (!read(src,0,s)) return false;
+				if (!read(src,0,s)) { note="surface unavailable"; return false; }
 				bool intersects=false,has_forearm=false;
 				for (unsigned b=0;b<model.numBones;++b)
 					has_forearm|=forearms[b] && (static_cast<unsigned>(s.partBits[b/32])&(0x80000000u>>(b%32)));
-				const auto leave=[&]{arms_left|=lod==0 && has_forearm;};
+				const auto leave=[&](const char* why)
+				{
+					if (lod || !has_forearm) return;
+					if (!arms_left) note=std::format("surface {} of {}: {}, flags {:#x}, {} vertices",i,info.numsurfs,why,s.flags,s.vertCount);
+					arms_left=true;
+				};
 				for (unsigned b=0;b<model.numBones;++b)
 				{
 					if (!(static_cast<unsigned>(s.partBits[b/32])&(0x80000000u>>(b%32)))) continue;
@@ -389,7 +399,16 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 					if (intersects) break;
 				}
 				if (!intersects) continue;
-				if (!(s.flags&4)) { leave(); continue; }
+				if (!(s.flags&4))
+				{
+					// Rigid pieces name their bones exactly; the part bits may be broader.
+					std::array<game::XRigidVertList,64> lists{};
+					if (s.rigidVertListCount && s.rigidVertListCount<=lists.size() && s.rigidVertLists &&
+						utils::native_memory::read_bytes(lists.data(),s.rigidVertLists,s.rigidVertListCount*sizeof(lists[0])))
+						has_forearm=std::any_of(lists.begin(),lists.begin()+s.rigidVertListCount,[&](const auto& list)
+						{ return list.boneOffset/64>=model.numBones || forearms[list.boneOffset/64]; });
+					leave("rigid"); continue;
+				}
 				bool cached=false;
 				{
 					const std::lock_guard lock(variants_mutex);
@@ -397,17 +416,18 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 						if (skin_variants[n]->source==src && skin_variants[n]->body_cut &&
 							skin_variants[n]->bone==unsigned(first_root) &&
 							!std::memcmp(&skin_variants[n]->original,&s,sizeof(s))) { cached=true; break; }
-					if (!cached && skin_variant_count==skin_variants.size()) return false;
+					if (!cached && skin_variant_count==skin_variants.size()) { note="too many cut surfaces"; return false; }
 				}
 				if (cached) { found=true; continue; }
-				if ((s.flags&~7u) || s.subdivLevelCount || s.subdiv || s.blendShapesCount || !s.vertCount || !s.triCount ||
-					!s.blendVerts || !s.triIndices || !s.vb0 || !s.indexBuffer) { leave(); continue; }
+				if ((s.flags&~(7u|game::SURF_FLAG_TENSION)) || // Tension data is per vertex; only triangles change.
+					 s.subdivLevelCount || s.subdiv || s.blendShapesCount || !s.vertCount || !s.triCount ||
+					!s.blendVerts || !s.triIndices || !s.vb0 || !s.indexBuffer) { leave("unsupported surface"); continue; }
 				size_t words{},vertices{};
 				for (size_t n=0;n<8;++n) { if (s.blendVertCounts[n]<0) { vertices=0; break; } words+=s.blendVertCounts[n]*(2*n+1); vertices+=s.blendVertCounts[n]; }
-				if (vertices!=s.vertCount || words>65535*15) { leave(); continue; }
+				if (vertices!=s.vertCount || words>65535*15) { leave("unsupported weights"); continue; }
 				std::vector<std::uint16_t> blends(words),indices(size_t(s.triCount)*3);
 				if (!utils::native_memory::read_bytes(blends.data(),s.blendVerts,blends.size()*2) ||
-					!utils::native_memory::read_bytes(indices.data(),s.triIndices,indices.size()*2)) { leave(); continue; }
+					!utils::native_memory::read_bytes(indices.data(),s.triIndices,indices.size()*2)) { leave("unreadable"); continue; }
 				std::vector<std::array<float,3>> positions;
 				if (arm_clip_count && s.verts0.packedVerts0)
 				{
@@ -421,14 +441,14 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 				}
 				auto part=partition_skin_permissive(s.blendVertCounts,blends,indices,s.vertCount,model.numBones,members,0.25f,
 					positions,{arm_clips.data(),arm_clip_count});
-				if (!part.valid) { leave(); continue; }
+				if (!part.valid) { leave("invalid weights"); continue; }
 				if (!part.removed) continue;
 				if (part.retained.empty()) part.retained={0,0,0};
 				auto v=std::make_unique<skin_variant>();
 				v->source=src; v->bone=unsigned(first_root); v->second_bone=256; v->subtree=true; v->body_cut=true;
 				v->original=v->surface=s; v->indices=std::move(part.retained);
 				Microsoft::WRL::ComPtr<ID3D11Device> device; s.vb0->GetDevice(&device);
-				if (!scene_models::create_surface_indices(device.Get(),s.indexBufferView,std::as_bytes(std::span(v->indices)),v->index_buffer,v->index_view)) { leave(); continue; }
+				if (!scene_models::create_surface_indices(device.Get(),s.indexBufferView,std::as_bytes(std::span(v->indices)),v->index_buffer,v->index_view)) { leave("no index buffer"); continue; }
 				v->vertex_buffer=s.vb0; v->vertex_view=s.vb0View; v->blend_buffer=s.blendVertsBuffer; v->blend_view=s.blendVertsView;
 				v->surface.triCount=static_cast<unsigned short>(v->indices.size()/3);
 				v->surface.triIndices=v->surface.triIndices2=reinterpret_cast<game::Face*>(v->indices.data());
@@ -440,7 +460,7 @@ namespace vr::gameplay::weapons::viewmodel_visibility
 			}
 		}
 		if (found) marker_bone=unsigned(first_root);
-		complete=found && !arms_left;
+		complete=!arms_left;
 		return found;
 	}
 	bool ready(part_visibility mode) noexcept
