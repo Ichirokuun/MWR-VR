@@ -82,9 +82,11 @@ namespace mod_loader::images
 			a.jmp(native::image_stream_opened);
 		}
 
-		void* open_stub(void* handles, const unsigned int count, const int is_image, const unsigned int index, const short is_localized)
+		// The first argument is empty here: stream_stub replaces the code that loaded
+		// the handle table into its register.
+		void* open_stub(void* /*handles*/, const unsigned int count, const int is_image, const unsigned int index, const short is_localized)
 		{
-			if (index != mod_pak) return utils::hook::invoke<void*>(native::pakfile_open, handles, count, is_image, index, is_localized);
+			if (index != mod_pak) return utils::hook::invoke<void*>(native::pakfile_open, native::image_handles, count, is_image, index, is_localized);
 
 			const auto zone = zones::current();
 			auto* const files = *game::db_fs;

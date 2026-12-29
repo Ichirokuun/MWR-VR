@@ -104,7 +104,8 @@ namespace mod_loader::zones
 			a.jmp(native::extra_zones_continue);
 
 			a.bind(skip);
-			a.and_(ebp, ~static_cast<int>(game::DB_ZONE_CUSTOM));
+			a.mov(r15d, ~static_cast<int>(game::DB_ZONE_CUSTOM)); // Left in r15d as h1-mod does.
+			a.and_(ebp, r15d);
 			a.jmp(native::extra_zones_skip);
 		}
 	}
