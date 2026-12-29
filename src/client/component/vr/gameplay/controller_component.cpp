@@ -682,8 +682,8 @@ namespace vr::controllers
 			const auto now = controller_input::clock::now();
 			if (now - last_command > std::chrono::milliseconds(150))
 			{
+				// Movement decides itself whether this was only a stalled frame.
 				if (local_client == 0) gameplay::interaction::command(controller_input::latest_interaction(), false, now);
-				locomotion.reset();
 				buttons.reset();
 				stance.reset();
 				attack_notifications={}; notified_owners={};
