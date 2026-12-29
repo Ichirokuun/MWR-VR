@@ -365,6 +365,8 @@
   "settings.neuralIntensityHint": "DLSS 5 ニューラルパスが画像を変える度合い（%）です。すぐに反映されます。初期値：100。",
   "settings.fullBody": "全身表示",
   "settings.fullBodyHint": "胴体と脚を表示します。オフにすると腕のみの元の表示になります。",
+  "settings.firstPersonShadows": "手と武器の影",
+  "settings.firstPersonShadowsHint": "手と持っている武器が、他の物体と同じように影を落とします。初期状態で有効です。",
   "settings.bodyItemDisplay": "装備アイテムの表示",
   "settings.bodyItemDisplayHint": "体の周りに収納したアイテム(閃光弾、手榴弾、ナイフ、腰の武器など)の表示方法を選びます。全身表示のオン・オフに関係なく適用されます。非表示でも手で掴めます。",
   "choice.bodyItemsReal": "実物アイテム",

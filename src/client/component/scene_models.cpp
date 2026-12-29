@@ -104,24 +104,15 @@ namespace scene_models
 				visibility_selected+=result.selected;visibility_admitted+=result.admitted;
 				visibility_recovered+=result.recovered;visibility_failed+=result.failed;
 			}
-			if(command && !shadow_only_consumers.empty())
+			if(command)
 			{
 				unsigned begin{},end{};
 				std::memcpy(&begin,static_cast<const std::byte*>(command)+0xc,4);
 				std::memcpy(&end,static_cast<const std::byte*>(command)+0x10,4);
-				if(begin<=end && end<=dobj_visibility::capacity)
-				{
-					auto* records=reinterpret_cast<const std::byte*>(0x151C55978);
-					auto* primary_vis=reinterpret_cast<std::uint8_t*>(0x151C6B978);
-					for(unsigned i=begin;i<end;++i)
-					{
-						const void* object{};
-						std::memcpy(&object,records+i*dobj_visibility::stride+0x98,sizeof(object));
-						if(!object)continue;
-						for(const auto select:shadow_only_consumers)
-							if(select(object)){primary_vis[i]=0;break;}
-					}
-				}
+				dobj_visibility::hide_shadow_only(
+					{reinterpret_cast<const std::byte*>(0x151C55978),dobj_visibility::capacity*dobj_visibility::stride},
+					{reinterpret_cast<std::uint8_t*>(0x151C6B978),dobj_visibility::capacity},begin,end,
+					[](const void* object){for(const auto select:shadow_only_consumers)if(select(object))return true;return false;});
 			}
 			if(command && !rigid_visibility_consumers.empty())
 			{

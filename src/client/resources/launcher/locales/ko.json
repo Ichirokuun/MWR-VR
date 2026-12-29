@@ -369,6 +369,8 @@
   "settings.neuralIntensityHint": "DLSS 5 뉴럴 패스가 화면을 바꾸는 정도(%)입니다. 즉시 적용됩니다. 기본값: 100.",
   "settings.fullBody": "전신 표시",
   "settings.fullBodyHint": "몸통과 다리를 보여 줍니다. 끄면 팔만 보이는 원래 방식이 됩니다.",
+  "settings.firstPersonShadows": "손과 무기 그림자",
+  "settings.firstPersonShadowsHint": "손과 들고 있는 무기가 다른 물체처럼 그림자를 드리웁니다. 기본적으로 켜져 있습니다.",
   "settings.bodyItemDisplay": "아이템 표시",
   "settings.bodyItemDisplayHint": "몸 주변에 장착된 상호작용 아이템(섬광탄·수류탄·나이프·허리 무기 등)의 표시 방식을 선택합니다. 전신 표시를 켜거나 꺼도 적용됩니다. 표시 안 함을 선택해도 손으로 잡기는 그대로 동작합니다.",
   "choice.bodyItemsReal": "실제 아이템",

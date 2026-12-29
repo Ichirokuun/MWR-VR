@@ -7,6 +7,7 @@
 #include "native_viewmodel_policy.hpp"
 #include "native_hide_tags.hpp"
 #include "empty_hands_native.hpp"
+#include "lamp_shadow.hpp"
 #include "body_item_display.hpp"
 #include "campaign/scripted_sequences.hpp"
 #include "view_aimed_weapon.hpp"
@@ -17,11 +18,15 @@
 #include "weapon_carry_runtime.hpp"
 #include "viewmodel_visibility.hpp"
 #include "component/scheduler.hpp"
+#include "component/scene_dobj_visibility.hpp"
 #include "component/scene_models.hpp"
+#include "component/scene_skeletal_model.hpp"
 #include "../controller_input.hpp"
 #include "../head_pose_bridge.hpp"
+#include "../settings.hpp"
 #include "component/console.hpp"
 #include "component/fastfiles.hpp"
+#include "game/dvars.hpp"
 #include "game/game.hpp"
 #include "loader/component_loader.hpp"
 #include <utils/hook.hpp>
@@ -47,9 +52,12 @@ namespace vr::gameplay::hands::empty_native
 		// entCount entries. Use its bounded padding, not live server entity IDs
 		// or the empty hands' 3999 entry, for the additional stored skeletons.
 		constexpr unsigned stored_scene_begin=4000,scene_entity_capacity=4032;
-		static_assert(stored_scene_begin+weapons::carry::visible_instance_capacity<=scene_entity_capacity);
+		static_assert(stored_scene_begin+weapons::carry::visible_instance_capacity<=scene_models::skeletal_model::scene_begin);
+		using scene_models::dobj_visibility::shadow_copy_begin;
 		struct model_entry { game::XModel* model; std::uint32_t tag; std::uint8_t collision; std::byte pad[3]; };
 		static_assert(sizeof(model_entry)==16);
+		static_assert(scene_models::skeletal_model::scene_begin+scene_models::skeletal_model::capacity<=shadow_copy_begin &&
+			shadow_copy_begin+scene_models::dobj_visibility::shadow_copy_count<=scene_entity_capacity);
 		struct alignas(16) object_storage { std::array<std::byte,0x240> bytes{}; };
 		struct pose_storage
 		{
@@ -306,6 +314,21 @@ namespace vr::gameplay::hands::empty_native
 			body_item_display::publish_slot(body_item_display::slot_id::magazine,body_item_display::icon_kind::magazine,
 				holsters.centers[pistol_left?1:0],slot_frame.head_yaw_axis[1],slot_frame.units_per_meter);
 		}
+		game::dvar_t* shadow_copies{};
+		std::atomic_uint64_t shadow_submissions{};
+		// Shadow views skip first-person models. Submit the same posed object once
+		// more as an ordinary world object, which scene_models keeps out of the eyes.
+		// The visible hands and everything placed by them stay exactly as they were.
+		void submit_shadow(object_storage& value,pose_storage& placement,bool left,const vec& head)
+		{
+			if(!shadow_copies || !shadow_copies->current.enabled)return;
+			const unsigned entity=shadow_copy_begin+(left ? 0u : 1u);
+			auto light=head;
+			submit_hook.invoke<void>(&value,&placement,entity,0u,light.data(),0.f,0,0);
+			// A sphere around the head covers the arms and a held weapon.
+			lamp_shadow::link(entity,{head[0],head[1],head[2]},48.f);
+			++shadow_submissions;
+		}
 		void add_owned(const head_pose_bridge::spatial_frame& spatial,bool include_held)
 		{
 			const auto held=weapons::carry::visible_instances(include_held);
@@ -392,7 +415,11 @@ namespace vr::gameplay::hands::empty_native
 				// Storage owns an ordinary world-depth skeleton, never hand/firing authority.
 				auto light=spatial.head_position;
 				if(stowed)game::R_AddDObjToScene(&v.object,&v.pose,entity,scene_models::no_cast_shadow,light.data(),0.f,0,0);
-				else submit_hook.invoke<void>(&v.object,&v.pose,entity,0x1000800,light.data(),0.f,0,0);
+				else
+				{
+					submit_hook.invoke<void>(&v.object,&v.pose,entity,0x1000800,light.data(),0.f,0,0);
+					submit_shadow(v.object,v.pose,carried.owner.holding_hand()==vr::hand::left,spatial.head_position);
+				}
 				v.visible=true; ++weapon_submissions;
 			}
 			if(!has_left_waist)body_item_display::clear_slot(body_item_display::slot_id::left_waist);
@@ -518,6 +545,7 @@ namespace vr::gameplay::hands::empty_native
 			if (!solved) { visible=false; reason="empty-hand IK not accepted"; ++rejected; return; }
 			utils::hook::invoke<void>(submit_viewmodel,&object,&pose,scene_entity,0x1000800,
 				spatial.head_position.data(),0.f,0,0);
+			submit_shadow(object,pose,true,spatial.head_position);
 			visible=true; ++submitted; reason="native empty hands submitted";
 		}
 
@@ -538,6 +566,7 @@ namespace vr::gameplay::hands::empty_native
 			<< " submitted=" << submitted << " rejected=" << rejected << " state=" << reason.load() << '\n';
 		out << "owned_viewmodels prepared=" << bool(prepared_hands.load()) << " builds=" << weapon_builds
 			<< " submitted=" << weapon_submissions << " rejected=" << weapon_rejections << " (slot/gun=" << weapon_reject_reason[0] << " visibility=" << weapon_reject_reason[1] << " solve=" << weapon_reject_reason[2] << ")" << " legacy_firearms_suppressed=" << suppressed_firearms << '\n';
+		out << "hand_shadow_copies enabled=" << (shadow_copies && shadow_copies->current.enabled) << " submitted=" << shadow_submissions << '\n';
 		out << scene_models::hand_visibility_status();
 		for (const auto& v:weapon_objects) out << "owned_object=" << &v.object << " weapon=" << v.weapon
 			<< " instance=" << v.instance << " resource=" << v.generation << " epoch=" << v.epoch << " location=" << int(v.location.load()) << '\n';
@@ -547,6 +576,8 @@ namespace vr::gameplay::hands::empty_native
 	{
 		void post_unpack() override
 		{
+			shadow_copies=dvars::register_bool(settings::first_person_shadows.name,settings::first_person_shadows.default_value,
+				game::DVAR_FLAG_SAVED,"Let the hands and held weapons cast shadows in VR");
 			if (!check(0x1401AEA69,std::array<std::uint8_t,8>{0xc7,0x44,0x24,0x2c,0xc0,0x0f,0,0}) ||
 				!check(add_view_weapon,std::array<std::uint8_t,8>{0x40,0x55,0x53,0x56,0x41,0x54,0x41,0x56}) ||
 				!check(create_object,std::array<std::uint8_t,9>{0x40,0x53,0x55,0x56,0x57,0x41,0x54,0x41,0x55}) ||

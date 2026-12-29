@@ -993,6 +993,14 @@
     "description": "settings.fullBodyHint"
   },
   {
+    "name": "vr_firstPersonShadows",
+    "category": "personalization",
+    "group": "settings.body",
+    "label": "settings.firstPersonShadows",
+    "type": "toggle",
+    "description": "settings.firstPersonShadowsHint"
+  },
+  {
     "name": "vr_bodyItemDisplay",
     "category": "personalization",
     "group": "settings.body",

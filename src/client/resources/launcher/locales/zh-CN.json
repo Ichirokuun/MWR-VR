@@ -365,6 +365,8 @@
   "settings.neuralIntensityHint": "DLSS 5 神经渲染对画面的改变程度（%）。立即生效。默认：100。",
   "settings.fullBody": "显示全身",
   "settings.fullBodyHint": "显示躯干和双腿。关闭后恢复原本仅显示手臂的视角。",
+  "settings.firstPersonShadows": "手和武器投射阴影",
+  "settings.firstPersonShadowsHint": "双手和手持武器会像世界中的其他物体一样投射阴影。默认开启。",
   "settings.bodyItemDisplay": "身体物品显示",
   "settings.bodyItemDisplayHint": "选择收纳在身体周围的物品（闪光弹、手雷、匕首、腰间武器等）的显示方式，无论是否显示全身都适用。隐藏时仍可用手抓取。",
   "choice.bodyItemsReal": "实际物品",

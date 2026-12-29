@@ -365,6 +365,8 @@
   "settings.neuralIntensityHint": "Degré de modification de l'image par la passe neuronale DLSS 5, en pourcentage. Appliqué immédiatement. Par défaut : 100.",
   "settings.fullBody": "Corps complet",
   "settings.fullBodyHint": "Affiche le torse et les jambes. Désactivez pour retrouver la vue d'origine avec les bras uniquement.",
+  "settings.firstPersonShadows": "Ombres des mains et des armes",
+  "settings.firstPersonShadowsHint": "Vos mains et les armes que vous tenez projettent une ombre comme les autres objets du monde. Activé par défaut.",
   "settings.bodyItemDisplay": "Affichage des objets portés",
   "settings.bodyItemDisplayHint": "Choisissez comment les objets rangés (grenade aveuglante, grenades, couteau, armes à la ceinture) apparaissent autour du corps, avec ou sans le corps entier. La saisie reste possible lorsqu'ils sont masqués.",
   "choice.bodyItemsReal": "Objets réels",

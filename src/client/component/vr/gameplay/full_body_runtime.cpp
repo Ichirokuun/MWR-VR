@@ -1,5 +1,7 @@
 #include <std_include.hpp>
 #include "full_body_ik.hpp"
+#include "full_body_policy.hpp"
+#include "lamp_shadow.hpp"
 #include "body_equipment.hpp"
 #include "body_item_display.hpp"
 #include "hands/solved_arms_bridge.hpp"
@@ -47,6 +49,7 @@ namespace vr::gameplay::full_body
 
 		game::dvar_t* enabled_dvar{};
 		game::dvar_t* item_display_dvar{};
+		game::dvar_t* back_offset_dvar{};
 		std::atomic_bool alive{true};
 		std::atomic_uint64_t submissions{}, rejections{}, stream_touches{};
 
@@ -63,6 +66,7 @@ namespace vr::gameplay::full_body
 		std::string active_model_name;
 		std::string active_head_name;
 		std::string hands_model_name;
+		std::string rejected_models; // Matching names whose skeleton cannot be used.
 		const char* state_reason = "not initialized";
 
 		bool is_shadow_only_object(const void* object) noexcept
@@ -261,6 +265,7 @@ namespace vr::gameplay::full_body
 				game::XModel* best{};
 				int best_score{-9999};
 				body_rig best_rig{};
+				std::string rejected;
 			} ctx{hands_name};
 
 			game::DB_EnumXAssets_Internal(game::ASSET_TYPE_XMODEL, [](game::XAssetHeader header, void* data)
@@ -269,16 +274,23 @@ namespace vr::gameplay::full_body
 				auto* m = header.model;
 				if (!m || !m->name) return;
 				const std::string_view n{m->name, strnlen_s(m->name, 128)};
-				const int score = score_body_model(n, c->hands);
+				// A mod's own player body always beats a soldier.
+				const int counterpart = counterpart_score(c->hands, n);
+				const int score = counterpart ? 1000 + counterpart : score_body_model(n, c->hands);
 				if (score <= c->best_score) return;
 				body_rig candidate_rig{};
-				if (!extract_rig(m, candidate_rig)) return;
+				if (!extract_rig(m, candidate_rig))
+				{
+					if (counterpart) c->rejected.append(n).append(" ");
+					return;
+				}
 				c->best = m;
 				c->best_score = score;
 				c->best_rig = candidate_rig;
 			}, &ctx, false);
 
 			if (ctx.best) out_rig = ctx.best_rig;
+			rejected_models = ctx.rejected;
 			return ctx.best;
 		}
 
@@ -331,7 +343,14 @@ namespace vr::gameplay::full_body
 					!m->baseMat || (m->flags & 0x400))
 					return;
 				const std::string_view n{m->name, strnlen_s(m->name, 128)};
-				const int score = score_head_model(n, c->body, c->hands);
+				int score = score_head_model(n, c->body, c->hands);
+				if (counterpart_head(c->hands, n) && m->boneNames)
+				{
+					// Only heads which attach to the neck can follow the body.
+					const auto* root = game::SL_ConvertToString(m->boneNames[0]);
+					const std::string_view name{root ? root : ""};
+					if (name == "j_spine4" || name == "j_neck" || name == "j_head") score = 1000;
+				}
 				if (score <= c->best_score) return;
 				c->best = m;
 				c->best_score = score;
@@ -384,6 +403,7 @@ namespace vr::gameplay::full_body
 			active_model_name.clear();
 			active_head_name.clear();
 			hands_model_name.clear();
+			rejected_models.clear();
 			rig = {};
 			head_rig = {};
 			ik_solver.reset();
@@ -577,6 +597,7 @@ namespace vr::gameplay::full_body
 			in.on_ground = !ladder && !in.airborne;
 			in.mounted = view_aimed::mounted();
 			in.height_scale = player_height::body_scale.load();
+			in.back_offset_meters = back_offset_dvar ? back_offset_dvar->current.value : 0.f;
 			in.dt = dt;
 			in.generation = spatial.generation;
 
@@ -640,6 +661,8 @@ namespace vr::gameplay::full_body
 			// Shadow-only uncut body (full moving arms + torso + legs) and HMD-tracked head.
 			if (has_shadow_body)
 				(void)shadow_skeleton.submit({mats.data(), size_t(rig.count)}, 0u, 1.f);
+			// Reaches the feet, head and outstretched arms.
+			lamp_shadow::link((has_shadow_body ? shadow_skeleton : skeleton).scene_object(), out.pelvis, 60.f);
 			if (shadow_head.valid() && active_head_model && active_head_model->baseMat == active_head_bind && head_rig.valid)
 			{
 				// MWR head_* models are authored in j_spine4 local bone space (+X up, +Y forward, +Z left).
@@ -713,6 +736,7 @@ namespace vr::gameplay::full_body
 					h_mats[i].transWeight = 2.f;
 				}
 				(void)shadow_head.submit({h_mats.data(), head_rig.count}, 0u, 1.f);
+				lamp_shadow::link(shadow_head.scene_object(), spatial.head_position, 16.f);
 			}
 
 			++submissions;
@@ -750,7 +774,8 @@ namespace vr::gameplay::full_body
 			submissions.load(), rejections.load(), p.body_yaw, p.crouch_blend, p.prone_blend,
 			p.pelvis[0], p.pelvis[1], p.pelvis[2],
 			p.feet[0][0], p.feet[0][1], p.feet[0][2],
-			p.feet[1][0], p.feet[1][1], p.feet[1][2]);
+			p.feet[1][0], p.feet[1][1], p.feet[1][2]) +
+			(rejected_models.empty() ? std::string{} : "  unsupported matching models: " + rejected_models + '\n') + lamp_shadow::status();
 	}
 
 	class component final : public component_interface
@@ -770,6 +795,8 @@ namespace vr::gameplay::full_body
 				settings::body_item_display.default_index, game::DVAR_FLAG_SAVED,
 				"How stowed body items appear, with or without the full body (items, icons, none)");
 			sync_item_display_mode();
+			back_offset_dvar = dvars::register_float("vr_bodyBackOffset", 0.f, -0.1f, 0.3f, game::DVAR_FLAG_SAVED,
+				"Moves the full body further back from your eyes, in metres (negative: closer)");
 			body_item_icons::initialize();
 			scheduler::loop(ensure_model_ready, scheduler::pipeline::main);
 			scene_models::on_submit(submit_full_body);

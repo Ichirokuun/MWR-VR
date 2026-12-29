@@ -17,12 +17,14 @@ namespace scene_models
 	public:
 		using pose_provider=bool(*)(const void*,std::span<game::DObjAnimMat>) noexcept;
 		using pose_observer=void(*)(const void*,const void*,std::uint32_t,float) noexcept;
-		// 4000..4003 belong to carried weapons; 4032 is the native table bound.
+		// 4000..4003 belong to carried weapons, 4012..4013 to hand shadow copies
+		// (scene_dobj_visibility.hpp); 4032 is the native table bound.
 		static constexpr unsigned scene_begin=4004,capacity=8;
 		skeletal_model();~skeletal_model();
 		bool create(game::XModel*,pose_provider=nullptr,pose_observer=nullptr);
 		void reset();
 		const void* object_ptr() const noexcept;
+		unsigned scene_object() const noexcept; // 0 before create().
 		bool valid() const noexcept {return bool(data_);}
 		// Absolute world-space bones. The provider converts them to the current
 		// native render origin while applying the pose, including cache reuse.

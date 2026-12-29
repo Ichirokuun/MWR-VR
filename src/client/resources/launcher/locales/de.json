@@ -365,6 +365,8 @@
   "settings.neuralIntensityHint": "Wie stark der DLSS-5-Neuralpass das Bild verändert, in Prozent. Wirkt sofort. Standard: 100.",
   "settings.fullBody": "Ganzkörper",
   "settings.fullBodyHint": "Zeigt Oberkörper und Beine an. Deaktivieren für die ursprüngliche Nur-Arme-Ansicht.",
+  "settings.firstPersonShadows": "Hände und Waffen werfen Schatten",
+  "settings.firstPersonShadowsHint": "Hände und gehaltene Waffen werfen Schatten wie andere Objekte in der Welt. Standardmäßig an.",
   "settings.bodyItemDisplay": "Anzeige der Körpergegenstände",
   "settings.bodyItemDisplayHint": "Wählt aus, wie verstaute Gegenstände (Blendgranate, Granaten, Messer, Hüftwaffen) am Körper angezeigt werden, mit oder ohne Ganzkörperdarstellung. Greifen funktioniert weiterhin.",
   "choice.bodyItemsReal": "Echte Gegenstände",

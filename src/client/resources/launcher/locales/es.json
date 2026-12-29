@@ -365,6 +365,8 @@
   "settings.neuralIntensityHint": "Cuánto modifica la imagen el paso neuronal de DLSS 5, en porcentaje. Se aplica al instante. Predeterminado: 100.",
   "settings.fullBody": "Cuerpo completo",
   "settings.fullBodyHint": "Muestra tu torso y tus piernas. Desactívalo para la vista original de solo brazos.",
+  "settings.firstPersonShadows": "Manos y armas proyectan sombra",
+  "settings.firstPersonShadowsHint": "Tus manos y las armas que sostienes proyectan sombra como los demás objetos del mundo. Activado por defecto.",
   "settings.bodyItemDisplay": "Visualización de objetos del cuerpo",
   "settings.bodyItemDisplayHint": "Elige cómo se muestran los objetos guardados (granada aturdidora, granadas, cuchillo, armas en la cintura) alrededor del cuerpo, con o sin cuerpo completo. Agarrarlos sigue funcionando.",
   "choice.bodyItemsReal": "Objetos reales",

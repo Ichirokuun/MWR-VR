@@ -135,6 +135,8 @@ namespace vr::settings
 	inline constexpr boolean_setting auto_reload{"vr_autoReload", false};
 	// MWR: full-body IK player torso and legs (full_body_runtime.cpp); off restores arms-only view.
 	inline constexpr boolean_setting full_body{"vr_fullBody", true};
+	// MWR: shadow-only copies of the first-person hands and held weapons (empty_hands_native.cpp).
+	inline constexpr boolean_setting first_person_shadows{"vr_firstPersonShadows", true};
 	// MWR: released weapons return to their holster; a picked-up one replaces the holstered gun (weapon_carry_runtime.cpp).
 	inline constexpr boolean_setting auto_holster{"vr_autoHolster", false};
 	inline constexpr boolean_setting original_ak_attachment{"vr_originalAKMagazine", false};
@@ -180,6 +182,7 @@ namespace vr::settings
 		                              quick_reload,
 		                              auto_reload,
 		                              full_body,
+		                              first_person_shadows,
 		                              auto_holster,
 	                              original_ak_attachment,
 	                              grip_magazine,

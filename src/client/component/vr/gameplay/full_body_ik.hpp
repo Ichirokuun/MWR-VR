@@ -44,6 +44,7 @@ namespace vr::gameplay::full_body
 		bool valid{};
 		int count{};
 		std::array<int, 256> parent{};
+		std::array<int, 256> order{};      // Parents before children
 		std::array<bone, 256> bind{};
 		int mainroot{-1};
 		int spinelower{-1};
@@ -81,6 +82,7 @@ namespace vr::gameplay::full_body
 		std::array<vec, 2> vr_arm_elbow{};
 		std::array<vec, 2> vr_arm_wrist{};
 		float height_scale{1.f};              // vr_playerHeight / 175
+		float back_offset_meters{};           // vr_bodyBackOffset: chest further behind the eyes
 		float dt{0.011f};
 		std::uint64_t generation{};
 	};
@@ -152,6 +154,54 @@ namespace vr::gameplay::full_body
 		return u * u * (3.f - 2.f * u);
 	}
 
+	// First-person bodies hang both arms from tag_view/tag_torso, beside the pelvis,
+	// because scripts animate them with the camera. Join that branch to the chest,
+	// and move such a model into the pose the solver expects: facing +x, standing
+	// on z = 0. Models with ordinary arms are left alone.
+	inline bool attach_loose_arms(body_rig& rig) noexcept
+	{
+		const auto below = [&](int i, int root)
+		{
+			for (; i >= 0; i = rig.parent[i]) if (i == root) return true;
+			return false;
+		};
+		bool joined{};
+		for (const auto& arm : rig.arms)
+		{
+			if (arm.shoulder < 0 || below(arm.shoulder, rig.mainroot)) continue;
+			// No cycle is possible: the branch starts below the last ancestor it
+			// shares with the chest.
+			int branch = arm.shoulder;
+			while (rig.parent[branch] >= 0 && !below(rig.spine4, rig.parent[branch])) branch = rig.parent[branch];
+			if (rig.parent[branch] < 0) return false;
+			rig.parent[branch] = rig.spine4;
+			joined = true;
+		}
+		if (!joined) return true;
+
+		std::array<bool, 256> placed{};
+		for (int n = 0; n < rig.count;)
+		{
+			const int before = n;
+			for (int i = 0; i < rig.count; ++i)
+				if (!placed[i] && (rig.parent[i] < 0 || placed[rig.parent[i]])) { placed[i] = true; rig.order[n++] = i; }
+			if (n == before) return false;
+		}
+
+		for (const auto& leg : rig.legs) if (leg.hip < 0 || leg.ankle < 0) return false;
+		const auto at = [&](int i) { return rig.bind[i].position; };
+		const vec left = sub(at(rig.legs[0].hip), at(rig.legs[1].hip));
+		if (std::hypot(left[0], left[1]) < 1.f) return false;
+		const quat turn = yaw_quat(-std::atan2(-left[0], left[1]));
+		for (int i = 0; i < rig.count; ++i)
+			rig.bind[i] = {normalize(multiply(turn, rig.bind[i].rotation)), rotate(turn, at(i)), rig.bind[i].weight};
+		// The ankle joint is about four units above the floor.
+		const vec hips = scale(add(at(rig.legs[0].hip), at(rig.legs[1].hip)), 0.5f);
+		const vec origin{hips[0], hips[1], 0.5f * (at(rig.legs[0].ankle)[2] + at(rig.legs[1].ankle)[2]) - 4.f};
+		for (int i = 0; i < rig.count; ++i) rig.bind[i].position = sub(at(i), origin);
+		return true;
+	}
+
 	inline bool build_body_rig(std::span<const std::string_view> names,
 		std::span<const int> parents, std::span<const bone> bind_bones, body_rig& out) noexcept
 	{
@@ -185,8 +235,12 @@ namespace vr::gameplay::full_body
 		out.arms[0] = {find("j_clavicle_le"), find("j_shoulder_le"), find("j_elbow_le"), find("j_wrist_le")};
 		out.arms[1] = {find("j_clavicle_ri"), find("j_shoulder_ri"), find("j_elbow_ri"), find("j_wrist_ri")};
 
-		if (out.mainroot < 0 || out.spinelower < 0 || out.spineupper < 0 || out.spine4 < 0)
-			return false;
+		if (out.mainroot < 0 || out.spine4 < 0) return false;
+		// Imported bodies may have fewer spine bones: the next higher one stands in.
+		if (out.spineupper < 0) out.spineupper = out.spine4;
+		if (out.spinelower < 0) out.spinelower = out.spineupper;
+		for (int i = 0; i < out.count; ++i) out.order[i] = i;
+		if (!attach_loose_arms(out)) return false;
 		for (int s = 0; s < 2; ++s)
 		{
 			auto& leg = out.legs[s];
@@ -458,7 +512,9 @@ namespace vr::gameplay::full_body
 			const float bind_eye_to_spine4 = std::clamp(authored_eye_h - rig.bind[rig.spine4].position[2], 10.f, 18.f);
 			const float spine4_down = (bind_eye_to_spine4 + 0.6f * look_down) * s;
 			// Lying down the neck points forward, so the chest has to sit further behind the eyes.
-			const float spine4_back = (6.8f + 0.8f * look_down + 3.2f * crouch_blend_ + 11.0f * prone) * s;
+			const float extra_back = std::isfinite(in.back_offset_meters)
+				? std::clamp(in.back_offset_meters, -0.1f, 0.3f) * in.units_per_meter : 0.f;
+			const float spine4_back = (6.8f + 0.8f * look_down + 3.2f * crouch_blend_ + 11.0f * prone) * s + extra_back;
 
 			vec spine4_pos = add(in.head_position,
 				add(scale(body_fwd, -spine4_back), scale(world_up, -spine4_down)));
@@ -588,7 +644,7 @@ namespace vr::gameplay::full_body
 			};
 
 			// First pass: solve everything hierarchically from pelvis up & out.
-			for (int i = 0; i < rig.count; ++i) place_from_parent(i);
+			for (int n = 0; n < rig.count; ++n) place_from_parent(rig.order[n]);
 
 			// Re-anchor spine chain so j_mainroot sits at exact pelvis_pos, then lift the
 			// upper torso back by applied_gait_drop so running leg flex never drags the chest/vest
@@ -1014,8 +1070,9 @@ namespace vr::gameplay::full_body
 				}
 				return false;
 			};
-			for (int i = 0; i < rig.count; ++i)
+			for (int n = 0; n < rig.count; ++n)
 			{
+				const int i = rig.order[n];
 				if (is_direct_ik(i)) continue;
 				const int p = rig.parent[i];
 				if (p < 0) continue;

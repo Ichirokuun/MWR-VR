@@ -110,6 +110,7 @@ namespace mwr_port
 		"vr::gameplay::barrett_gun", // sniperescape Barrett held as a VR rifle (physical scope); replaces fixed_sniper there.
 		"vr::gameplay::turret_hands", // Mounted turrets (village_defend minigun): VR hands held on the rear grips.
 		"vr::gameplay::full_body", // Full-body IK player torso and legs (vr_fullBody).
+		"vr::gameplay::lamp_shadow", // Links the body, hands and held weapons to nearby lamps' shadow maps.
 		"vr::gameplay::weapon_laser", // Weapon lasers (NVG IR) from the VR muzzle; native beam 0x140159560 replaced.
 		"vr::gameplay::weapons::underbarrel", // M203 (MWR viewmodel j_m203_slide/j_grenade): grip, slide, load, fire (FireWeapon launcher 0x1402F3B10).
 		"vr::gameplay::weapons::underbarrel::round_presentation::presenter_component",

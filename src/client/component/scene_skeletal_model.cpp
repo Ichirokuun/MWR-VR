@@ -65,6 +65,7 @@ namespace scene_models
 		if(data_->created)utils::hook::invoke<void>(free_object,data_->object.data());
 		data_.reset();
 	}
+	unsigned skeletal_model::scene_object() const noexcept {return data_?scene_begin+data_->slot:0;}
 	const void* skeletal_model::object_ptr() const noexcept
 	{
 		return data_ ? data_->object.data() : nullptr;
