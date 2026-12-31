@@ -1,6 +1,7 @@
 #include <std_include.hpp>
 #include "full_body_ik.hpp"
 #include "full_body_policy.hpp"
+#include "shadow_head.hpp"
 #include "lamp_shadow.hpp"
 #include "body_equipment.hpp"
 #include "body_item_display.hpp"
@@ -52,21 +53,28 @@ namespace vr::gameplay::full_body
 		game::dvar_t* enabled_dvar{};
 		game::dvar_t* item_display_dvar{};
 		game::dvar_t* back_offset_dvar{};
+		game::dvar_t* head_dvar{}; // Registered on the first main frame.
 		std::atomic_bool alive{true};
 		std::atomic_uint64_t submissions{}, rejections{}, stream_touches{};
 
 		scene_models::skeletal_model skeleton;
 		scene_models::skeletal_model shadow_skeleton;
-		scene_models::skeletal_model shadow_head;
-		std::array<std::atomic<const void*>, 2> shadow_objects{};
+		scene_models::skeletal_model shadow_head_model;
+		scene_models::skeletal_model shadow_hair_model;
+		std::array<std::atomic<const void*>, 3> shadow_objects{}; // Body, head, hair.
 		game::XModel* active_model{};
 		const void* active_bind{};
 		game::XModel* active_head_model{};
 		const void* active_head_bind{};
+		game::XModel* active_hair_model{};
+		const void* active_hair_bind{};
 		game::XModel* last_hands_model{};
 		bool search_done{};
 		std::string active_model_name;
 		std::string active_head_name;
+		std::string active_hair_name;
+		std::string wanted_head; // vr_shadowHead when the head was chosen.
+		std::string rejected_heads; // Better matches which could not be used, and why.
 		std::string hands_model_name;
 		std::string rejected_models; // Better matches which could not be used, and why.
 		std::string loaded_bodies; // Mod player bodies in this level.
@@ -76,22 +84,13 @@ namespace vr::gameplay::full_body
 		bool is_shadow_only_object(const void* object) noexcept
 		{
 			if (!object) return false;
-			return object == shadow_objects[0].load(std::memory_order_acquire) ||
-				object == shadow_objects[1].load(std::memory_order_acquire);
+			for (const auto& hidden : shadow_objects)
+				if (object == hidden.load(std::memory_order_acquire)) return true;
+			return false;
 		}
 
-		struct head_rig_info
-		{
-			bool valid{};
-			unsigned count{};
-			int spine4{-1}, neck{-1}, head{-1};
-			int root_anchor_kind{}; // 0 = spine4, 1 = neck, 2 = head
-			std::array<int, 256> parent{};
-			std::array<hands::bone, 256> bind{};
-		};
-
 		body_rig rig;
-		head_rig_info head_rig;
+		shadow_head::rig head_rig, hair_rig;
 		solver ik_solver;
 		weapons::part_mask cut_mask{};
 		bool cut_ready{};
@@ -182,43 +181,24 @@ namespace vr::gameplay::full_body
 			return out;
 		}
 
-		bool extract_head_rig(game::XModel* model, head_rig_info& out)
+		shadow_head::rig bind_head(const game::XModel& model)
 		{
-			out = {};
-			if (!model || !model->name || !model->numBones || model->numBones > 254 ||
-				model->numRootBones != 1 || !model->boneNames || !model->baseMat || (model->flags & 0x400))
-				return false;
-			if (model->numBones > 1 && !model->parentList) return false;
-			out.count = model->numBones;
-			for (unsigned i = 0; i < out.count; ++i)
+			shadow_head::rig out;
+			if (!model.numBones || model.numBones > 254 || !model.numRootBones || model.numRootBones > model.numBones ||
+				!model.boneNames || !model.baseMat || (model.numBones > model.numRootBones && !model.parentList) || (model.flags & 0x400))
 			{
-				const auto* bn = game::SL_ConvertToString(model->boneNames[i]);
-				if (!bn || strnlen_s(bn, 128) == 128) return false;
-				const std::string_view name{bn};
-				if (i == 0)
-				{
-					out.parent[0] = -1;
-					if (name == "j_neck") out.root_anchor_kind = 1;
-					else if (name == "j_head") out.root_anchor_kind = 2;
-					else out.root_anchor_kind = 0;
-				}
-				else
-				{
-					const int dist = model->parentList[i - 1];
-					if (dist <= 0 || dist > int(i)) return false;
-					out.parent[i] = int(i) - dist;
-				}
-				if (name == "j_spine4") out.spine4 = int(i);
-				else if (name == "j_neck") out.neck = int(i);
-				else if (name == "j_head") out.head = int(i);
-				const auto& bm = model->baseMat[i];
-				out.bind[i].rotation = hands::normalize({bm.quat[0], bm.quat[1], bm.quat[2], bm.quat[3]});
-				out.bind[i].position = {bm.trans[0], bm.trans[1], bm.trans[2]};
-				out.bind[i].weight = 2.f;
-				for (float x : out.bind[i].position) if (!std::isfinite(x)) return false;
+				out.rejection = "unsupported model layout";
+				return out;
 			}
-			out.valid = true;
-			return true;
+			std::array<shadow_head::bone_source, 254> bones{};
+			for (int i = 0; i < model.numBones; ++i)
+			{
+				const auto* name = game::SL_ConvertToString(model.boneNames[i]);
+				const auto& b = model.baseMat[i];
+				bones[i] = {name ? name : "", i >= model.numRootBones ? i - model.parentList[i - model.numRootBones] : -1,
+					{{b.quat[0], b.quat[1], b.quat[2], b.quat[3]}, {b.trans[0], b.trans[1], b.trans[2]}}};
+			}
+			return shadow_head::bind({bones.data(), model.numBones});
 		}
 
 		int score_body_model(std::string_view candidate_raw, std::string_view hands_raw)
@@ -353,36 +333,51 @@ namespace vr::gameplay::full_body
 			return score;
 		}
 
-		game::XModel* find_best_head_model(std::string_view body_name, std::string_view hands_name)
+		struct head_candidate
 		{
-			struct scan_ctx
-			{
-				std::string_view body, hands;
-				game::XModel* best{};
-				int best_score{-9999};
-			} ctx{body_name, hands_name};
+			game::XModel* model{};
+			game::XModel* hair{};
+			int score{};
+			bool mod{};
+		};
 
+		// Best match first; equal scores keep the native asset order. Mod players
+		// get their own head or one from the same mod, and soldiers only when the
+		// mod has none.
+		std::vector<head_candidate> find_head_models(std::string_view body_name, std::string_view hands_name)
+		{
+			std::vector<game::XModel*> heads, hair;
+			std::pair both{&heads, &hair};
 			game::DB_EnumXAssets_Internal(game::ASSET_TYPE_XMODEL, [](game::XAssetHeader header, void* data)
 			{
-				auto* c = static_cast<scan_ctx*>(data);
 				auto* m = header.model;
-				if (!m || !m->name || !m->numBones || m->numBones > 254 || m->numRootBones != 1 ||
-					!m->baseMat || (m->flags & 0x400))
-					return;
+				if (!m || !m->name) return;
+				auto& [to_heads, to_hair] = *static_cast<std::pair<std::vector<game::XModel*>*, std::vector<game::XModel*>*>*>(data);
 				const std::string_view n{m->name, strnlen_s(m->name, 128)};
-				int score = score_head_model(n, c->body, c->hands);
-				if (counterpart_head(c->hands, n) && m->boneNames)
-				{
-					// Only heads which attach to the neck can follow the body.
-					const auto* root = game::SL_ConvertToString(m->boneNames[0]);
-					const std::string_view name{root ? root : ""};
-					if (name == "j_spine4" || name == "j_neck" || name == "j_head") score = 1000;
-				}
-				if (score <= c->best_score) return;
-				c->best = m;
-				c->best_score = score;
-			}, &ctx, false);
-			return ctx.best;
+				if (n.ends_with("_hair")) to_hair->push_back(m);
+				else if (n.starts_with("head_") || n.ends_with("_head")) to_heads->push_back(m);
+			}, &both, false);
+
+			std::vector<head_candidate> found;
+			for (auto* m : heads)
+			{
+				const std::string_view n{m->name};
+				head_candidate c{m};
+				const auto wanted = shadow_head::hair_name(n);
+				for (auto* h : hair) if (!wanted.empty() && wanted == h->name) c.hair = h;
+				c.score = shadow_head::mod_head_score(hands_name, n, c.hair != nullptr);
+				c.mod = c.score > 0;
+				if (wanted_head == n) c = {m, c.hair, 10000, true};
+				else if (c.mod) c.score += 1000;
+				else c.score = score_head_model(n, body_name, hands_name);
+				if (c.score > 0) found.push_back(c);
+			}
+			// An override can also name a model which is not called a head.
+			if (!wanted_head.empty() && std::none_of(found.begin(), found.end(), [](const head_candidate& c) { return c.score == 10000; }))
+				if (auto* m = game::DB_FindXAssetHeader(game::ASSET_TYPE_XMODEL, wanted_head.c_str(), 0).model; m && m->name && wanted_head == m->name)
+					found.push_back({m, nullptr, 10000, true});
+			std::stable_sort(found.begin(), found.end(), [](const head_candidate& a, const head_candidate& b) { return a.score > b.score; });
+			return found;
 		}
 
 		// Compensate MWR's 1-frame skinned placement lag just like hands/component.cpp.
@@ -410,31 +405,88 @@ namespace vr::gameplay::full_body
 			}
 		}
 
+		std::string head_override()
+		{
+			const auto* name = head_dvar ? head_dvar->current.string : nullptr;
+			return name ? name : "";
+		}
+
+		void release_models()
+		{
+			for (auto& hidden : shadow_objects) hidden.store(nullptr, std::memory_order_release);
+			if (!skeleton.valid() && !shadow_skeleton.valid() && !shadow_head_model.valid() && !shadow_hair_model.valid()) return;
+			game::R_SyncRenderThread();
+			skeleton.reset();
+			shadow_skeleton.reset();
+			shadow_head_model.reset();
+			shadow_hair_model.reset();
+		}
+
+		void clear_head()
+		{
+			active_head_model = active_hair_model = nullptr;
+			active_head_bind = active_hair_bind = nullptr;
+			active_head_name.clear();
+			active_hair_name.clear();
+			head_rig = hair_rig = {};
+		}
+
+		void choose_head(const game::XModel& body)
+		{
+			clear_head();
+			rejected_heads.clear();
+			wanted_head = head_override();
+			if (wanted_head == "none") return;
+			int described{};
+			const auto reject = [&](const game::XModel& m, const char* reason)
+			{
+				if (described++ >= 4) return;
+				rejected_heads += std::format("{}{}: {}", rejected_heads.empty() ? "" : "; ", m.name, reason);
+				skeleton_report += describe(m);
+			};
+			for (const auto& c : find_head_models(body.name ? body.name : "", hands_model_name))
+			{
+				const auto bound = bind_head(*c.model);
+				if (!bound.valid()) { if (c.mod) reject(*c.model, bound.rejection); continue; }
+				if (!shadow_head_model.create(c.model, pose_provider_lag, nullptr))
+				{
+					if (!c.mod) return;
+					reject(*c.model, "native skeleton rejected");
+					continue;
+				}
+				head_rig = bound;
+				active_head_model = c.model;
+				active_head_bind = c.model->baseMat;
+				active_head_name = c.model->name;
+				shadow_objects[1].store(shadow_head_model.object_ptr(), std::memory_order_release);
+				if (!c.hair) return;
+				const auto hair = bind_head(*c.hair);
+				if (!shadow_head::attaches(hair, head_rig)) { reject(*c.hair, hair.valid() ? "shares no bone with the head" : hair.rejection); return; }
+				if (!shadow_hair_model.create(c.hair, pose_provider_lag, nullptr)) { reject(*c.hair, "native skeleton rejected"); return; }
+				hair_rig = hair;
+				active_hair_model = c.hair;
+				active_hair_bind = c.hair->baseMat;
+				active_hair_name = c.hair->name;
+				shadow_objects[2].store(shadow_hair_model.object_ptr(), std::memory_order_release);
+				return;
+			}
+		}
+
 		void retire_all()
 		{
-			shadow_objects[0].store(nullptr, std::memory_order_release);
-			shadow_objects[1].store(nullptr, std::memory_order_release);
-			if (skeleton.valid() || shadow_skeleton.valid() || shadow_head.valid())
-			{
-				game::R_SyncRenderThread();
-				skeleton.reset();
-				shadow_skeleton.reset();
-				shadow_head.reset();
-			}
+			release_models();
 			active_model = nullptr;
 			active_bind = nullptr;
-			active_head_model = nullptr;
-			active_head_bind = nullptr;
+			clear_head();
+			rejected_heads.clear();
 			last_hands_model = nullptr;
 			search_done = false;
 			active_model_name.clear();
-			active_head_name.clear();
 			hands_model_name.clear();
 			rejected_models.clear();
 			loaded_bodies.clear();
 			skeleton_report.clear();
 			rig = {};
-			head_rig = {};
 			ik_solver.reset();
 			hands::solved_arms_bridge::reset();
 			cut_mask = {};
@@ -477,7 +529,15 @@ namespace vr::gameplay::full_body
 				search_done = false;
 			}
 			if (active_model && active_model->baseMat == active_bind && skeleton.valid() && search_done)
+			{
+				if (head_override() == wanted_head) return;
+				for (const auto i : {1, 2}) shadow_objects[i].store(nullptr, std::memory_order_release);
+				game::R_SyncRenderThread();
+				shadow_head_model.reset();
+				shadow_hair_model.reset();
+				choose_head(*active_model);
 				return;
+			}
 			if (search_done && !active_model) return;
 
 			search_done = true;
@@ -505,15 +565,8 @@ namespace vr::gameplay::full_body
 				const auto trimmed = weapons::viewmodel_visibility::prepare_trimmed_body(c.model, head_bones, sleeves);
 				if (c.model == active_model && c.model->baseMat == active_bind && skeleton.valid()) return;
 
-				if (skeleton.valid() || shadow_skeleton.valid() || shadow_head.valid())
-				{
-					shadow_objects[0].store(nullptr, std::memory_order_release);
-					shadow_objects[1].store(nullptr, std::memory_order_release);
-					game::R_SyncRenderThread();
-					skeleton.reset();
-					shadow_skeleton.reset();
-					shadow_head.reset();
-				}
+				release_models();
+				clear_head();
 				active_model = nullptr;
 				active_bind = nullptr;
 				active_model_name.clear();
@@ -540,27 +593,12 @@ namespace vr::gameplay::full_body
 				return;
 			}
 
-			// Create uncut shadow-only body (full arms + torso + legs) and head caster DObjs.
-			// Both are hidden from primary VR eyes (vis[0]=0) while casting full sun/spot shadows.
+			// Create uncut shadow-only body (full arms + torso + legs), head and hair caster DObjs.
+			// All are hidden from primary VR eyes (vis[0]=0) while casting full sun/spot shadows.
 			if (shadow_skeleton.create(found, pose_provider_lag, nullptr))
 				shadow_objects[0].store(shadow_skeleton.object_ptr(), std::memory_order_release);
 
-			active_head_model = find_best_head_model(found->name ? found->name : "", hands_model_name);
-			active_head_bind = active_head_model ? active_head_model->baseMat : nullptr;
-			active_head_name = (active_head_model && active_head_model->name) ? active_head_model->name : "";
-			head_rig = {};
-			if (active_head_model && extract_head_rig(active_head_model, head_rig) &&
-				shadow_head.create(active_head_model, pose_provider_lag, nullptr))
-			{
-				shadow_objects[1].store(shadow_head.object_ptr(), std::memory_order_release);
-			}
-			else
-			{
-				active_head_model = nullptr;
-				active_head_bind = nullptr;
-				active_head_name.clear();
-				head_rig = {};
-			}
+			choose_head(*found);
 
 			active_model = found;
 			active_bind = found->baseMat;
@@ -572,6 +610,9 @@ namespace vr::gameplay::full_body
 				hands_model_name.empty() ? "none" : hands_model_name.c_str());
 			if (fold_own_arms) console::info("[VR full body] Own arms tucked away: %s\n", arms_note.c_str());
 			if (!rejected_models.empty()) console::info("[VR full body] Not usable: %s\n", rejected_models.c_str());
+			console::info("[VR full body] Shadow head %s, hair %s\n", active_head_name.empty() ? "none" : active_head_name.c_str(),
+				active_hair_name.empty() ? "none" : active_hair_name.c_str());
+			if (!rejected_heads.empty()) console::info("[VR full body] Heads not usable: %s\n", rejected_heads.c_str());
 		}
 
 		bool should_suppress(const game::playerState_s* ps)
@@ -599,6 +640,53 @@ namespace vr::gameplay::full_body
 			equipment::torso_drop = 0.f;
 			const std::lock_guard lock(pose_mutex);
 			latest_pose.valid = false;
+		}
+
+		// Head models follow the solved chest or neck bone the way native heads are
+		// attached; neck and skull turn with the HMD within human limits.
+		void submit_head(const head_pose_bridge::spatial_frame& spatial, const std::array<hands::bone, 256>& solved,
+			const solver_output& out, float height_scale)
+		{
+			namespace head = shadow_head;
+			if (!shadow_head_model.valid() || !active_head_model || active_head_model->baseMat != active_head_bind || !head_rig.valid()) return;
+			const float authored_eye_h = std::max(55.f, rig.neck_height + 5.f);
+			const float size = (60.f / authored_eye_h) * std::clamp(height_scale, 0.82f, 1.18f);
+
+			const std::array<int, head::parts> body_bone{rig.has_spine4 ? rig.spine4 : -1, rig.neck, rig.head};
+			int shared{-1};
+			for (int p = head::parts - 1; p >= 0; --p) if (body_bone[p] >= 0 && head_rig.bone[p] >= 0) shared = p;
+			const int anchor = shared >= 0 ? body_bone[shared] : rig.spine4;
+			const auto chest_turn = hands::normalize(hands::multiply(solved[anchor].rotation, hands::conjugate(rig.bind[anchor].rotation)));
+			const auto turns = head::follow(out.body_yaw * 0.017453292519943295f, chest_turn, spatial.head_forward, spatial.head_up);
+			head::targets to;
+			if (shared >= 0)
+			{
+				const auto base = hands::normalize(hands::multiply(rig.bind[anchor].rotation,
+					hands::conjugate(head_rig.bind[head_rig.bone[shared]].rotation)));
+				to = head::solve(head_rig, turns, base, head::part(shared), solved[anchor].position, size);
+			}
+			else
+			{
+				// The body has no bone of this name: put the skull's base below and behind the eyes.
+				const auto base_of_skull = hands::add(spatial.head_position, hands::rotate(turns.of[head::head], {-3.f * size, 0.f, -3.5f * size}));
+				to = head::solve(head_rig, turns, head_rig.upright, head::head, base_of_skull, size);
+			}
+			const auto submit = [&](scene_models::skeletal_model& model, const head::rig& r)
+			{
+				std::array<head::joint, 256> joints{};
+				if (!head::pose(r, to, size, joints)) return;
+				std::array<game::DObjAnimMat, 256> mats{};
+				for (unsigned i = 0; i < r.count; ++i)
+				{
+					std::copy(joints[i].rotation.begin(), joints[i].rotation.end(), mats[i].quat);
+					std::copy(joints[i].position.begin(), joints[i].position.end(), mats[i].trans);
+					mats[i].transWeight = 2.f;
+				}
+				(void)model.submit({mats.data(), r.count}, 0u, 1.f);
+				lamp_shadow::link(model.scene_object(), spatial.head_position, 16.f);
+			};
+			submit(shadow_head_model, head_rig);
+			if (shadow_hair_model.valid() && active_hair_model && active_hair_model->baseMat == active_hair_bind) submit(shadow_hair_model, hair_rig);
 		}
 
 		void submit_full_body()
@@ -724,90 +812,7 @@ namespace vr::gameplay::full_body
 				(void)shadow_skeleton.submit({mats.data(), size_t(rig.count)}, 0u, 1.f);
 			// Reaches the feet, head and outstretched arms.
 			lamp_shadow::link((has_shadow_body ? shadow_skeleton : skeleton).scene_object(), out.pelvis, 60.f);
-			if (shadow_head.valid() && active_head_model && active_head_model->baseMat == active_head_bind && head_rig.valid)
-			{
-				// MWR head_* models are authored in j_spine4 local bone space (+X up, +Y forward, +Z left).
-				// Attach directly onto the body's solved j_spine4 -> j_neck -> j_head chain (identical to
-				// native MWR NPCs) and drive neck/head rotation from the HMD clamped to natural human limits.
-				const float authored_eye_h = std::max(55.f, rig.neck_height + 5.f);
-				const float s = (60.f / authored_eye_h) * std::clamp(in.height_scale, 0.82f, 1.18f);
-				int anchor_idx = rig.spine4;
-				bool anchored = rig.has_spine4 && head_rig.root_anchor_kind == 0;
-				if (head_rig.root_anchor_kind == 1 && rig.neck >= 0) { anchor_idx = rig.neck; anchored = true; }
-				else if (head_rig.root_anchor_kind == 2 && rig.head >= 0) { anchor_idx = rig.head; anchored = true; }
-
-				const hands::quat anchor_delta = hands::normalize(hands::multiply(
-					solved[anchor_idx].rotation, hands::conjugate(rig.bind[anchor_idx].rotation)));
-				const hands::quat base_frame = hands::normalize(hands::multiply(
-					rig.bind[anchor_idx].rotation, hands::conjugate(head_rig.bind[0].rotation)));
-
-				// Decompose HMD orientation relative to body yaw and clamp to natural human neck range.
-				const float body_yaw_rad = out.body_yaw * 0.017453292519943295f;
-				const float cy = std::cos(body_yaw_rad), sy = std::sin(body_yaw_rad);
-				const hands::vec b_fwd{cy, sy, 0.f};
-				const hands::vec b_left{-sy, cy, 0.f};
-				const hands::vec hf = hands::unit(spatial.head_forward);
-				const hands::vec hu = hands::unit(spatial.head_up);
-				const hands::vec lf{hands::dot(hf, b_fwd), hands::dot(hf, b_left), hf[2]};
-				const hands::vec lu{hands::dot(hu, b_fwd), hands::dot(hu, b_left), hu[2]};
-
-				const float rel_yaw = std::clamp(std::atan2(lf[1], lf[0]), -1.22f, 1.22f);
-				const float rel_pitch = std::clamp(std::asin(std::clamp(-lf[2], -0.99f, 0.99f)), -0.96f, 1.05f);
-				const float cy_rel = std::cos(rel_yaw), sy_rel = std::sin(rel_yaw);
-				const float cp_rel = std::cos(rel_pitch), sp_rel = std::sin(rel_pitch);
-				const hands::vec yp_fwd{cy_rel * cp_rel, sy_rel * cp_rel, -sp_rel};
-				const hands::vec yp_left{-sy_rel, cy_rel, 0.f};
-				const hands::vec yp_up = hands::unit(hands::cross(yp_fwd, yp_left));
-				const float rel_roll = std::clamp(std::atan2(-hands::dot(lu, yp_left), hands::dot(lu, yp_up)), -0.61f, 0.61f);
-
-				const float h_yaw = body_yaw_rad + rel_yaw;
-				const hands::quat q_hyaw = yaw_quat(h_yaw);
-				const hands::vec h_left{-std::sin(h_yaw), std::cos(h_yaw), 0.f};
-				const hands::quat q_hpitch = axis_angle(h_left, rel_pitch);
-				const hands::quat q_yp = hands::normalize(hands::multiply(q_hpitch, q_hyaw));
-				const hands::vec pitched_fwd = hands::rotate(q_yp, {1.f, 0.f, 0.f});
-				const hands::quat head_world_delta = hands::normalize(hands::multiply(axis_angle(pitched_fwd, rel_roll), q_yp));
-				const hands::quat neck_world_delta = slerp(anchor_delta, head_world_delta, 0.45f);
-
-				std::array<hands::vec, 256> h_pos{};
-				std::array<hands::quat, 256> h_delta{};
-				std::array<game::DObjAnimMat, 256> h_mats{};
-				for (unsigned i = 0; i < head_rig.count; ++i)
-				{
-					if (i == 0)
-					{
-						h_pos[0] = solved[anchor_idx].position;
-						if (head_rig.head == 0) h_delta[0] = head_world_delta;
-						else if (head_rig.neck == 0) h_delta[0] = neck_world_delta;
-						else h_delta[0] = anchor_delta;
-					}
-					else
-					{
-						const int p = head_rig.parent[i];
-						const hands::vec local_off = hands::rotate(base_frame,
-							hands::scale(hands::sub(head_rig.bind[i].position, head_rig.bind[p].position), s));
-						h_pos[i] = hands::add(h_pos[p], hands::rotate(h_delta[p], local_off));
-						if (int(i) == head_rig.head) h_delta[i] = head_world_delta;
-						else if (int(i) == head_rig.neck) h_delta[i] = neck_world_delta;
-						else h_delta[i] = h_delta[p];
-					}
-					const hands::quat wq = hands::normalize(hands::multiply(
-						h_delta[i], hands::multiply(base_frame, head_rig.bind[i].rotation)));
-					h_mats[i].quat[0] = wq[0]; h_mats[i].quat[1] = wq[1]; h_mats[i].quat[2] = wq[2]; h_mats[i].quat[3] = wq[3];
-					h_mats[i].trans[0] = h_pos[i][0]; h_mats[i].trans[1] = h_pos[i][1]; h_mats[i].trans[2] = h_pos[i][2];
-					h_mats[i].transWeight = 2.f;
-				}
-				if (!anchored)
-				{
-					// The body has no bone of this name: put the skull's base below and behind the eyes.
-					const auto pivot = unsigned(std::max(0, head_rig.head));
-					const hands::vec wanted = hands::add(spatial.head_position, hands::rotate(head_world_delta, {-3.f * s, 0.f, -3.5f * s}));
-					const hands::vec shift = hands::sub(wanted, h_pos[pivot]);
-					for (unsigned i = 0; i < head_rig.count; ++i) for (int axis = 0; axis < 3; ++axis) h_mats[i].trans[axis] += shift[axis];
-				}
-				(void)shadow_head.submit({h_mats.data(), head_rig.count}, 0u, 1.f);
-				lamp_shadow::link(shadow_head.scene_object(), spatial.head_position, 16.f);
-			}
+			submit_head(spatial, solved, out, in.height_scale);
 
 			++submissions;
 			sync_item_display_mode();
@@ -836,16 +841,17 @@ namespace vr::gameplay::full_body
 			p = latest_pose;
 		}
 		return std::format(
-			"[VR full body] enabled={} state=\"{}\" model=\"{}\" shadow_head=\"{}\" hands=\"{}\" bones={} cut={} stream_touch={}/{} "
+			"[VR full body] enabled={} state=\"{}\" model=\"{}\" shadow_head=\"{}\" hair=\"{}\" hands=\"{}\" bones={} cut={} stream_touch={}/{} "
 			"submitted={} rejected={} yaw={:.1f} crouch={:.2f} prone={:.2f} "
 			"pelvis=({:.1f},{:.1f},{:.1f}) feetL=({:.1f},{:.1f},{:.1f}) feetR=({:.1f},{:.1f},{:.1f})\n",
-			enabled_dvar && enabled_dvar->current.enabled, state_reason, active_model_name, active_head_name, hands_model_name,
+			enabled_dvar && enabled_dvar->current.enabled, state_reason, active_model_name, active_head_name, active_hair_name, hands_model_name,
 			rig.count, cut_ready, stream_touch_verified, stream_touches.load(),
 			submissions.load(), rejections.load(), p.body_yaw, p.crouch_blend, p.prone_blend,
 			p.pelvis[0], p.pelvis[1], p.pelvis[2],
 			p.feet[0][0], p.feet[0][1], p.feet[0][2],
 			p.feet[1][0], p.feet[1][1], p.feet[1][2]) +
 			(rejected_models.empty() ? std::string{} : "  rejected: " + rejected_models + '\n') +
+			(rejected_heads.empty() ? std::string{} : "  heads rejected: " + rejected_heads + '\n') +
 			std::format("  sleeves end at {:.1f}/{:.1f}{}\n", sleeve_ends[0], sleeve_ends[1], arms_pull[0] > 0 || arms_pull[1] > 0 ? ", drawn back" : "") +
 			(fold_own_arms ? "  own arms tucked away: " + arms_note + '\n' : std::string{}) +
 			(loaded_bodies.empty() ? std::string{} : "  mod bodies:" + loaded_bodies + '\n') + lamp_shadow::status();
@@ -870,6 +876,12 @@ namespace vr::gameplay::full_body
 			sync_item_display_mode();
 			back_offset_dvar = dvars::register_float("vr_bodyBackOffset", 0.f, -0.1f, 0.3f, game::DVAR_FLAG_SAVED,
 				"Moves the full body further back from your eyes, in metres (negative: closer)");
+			// The game's string table is not ready before the first main frame.
+			scheduler::once([]
+			{
+				head_dvar = dvars::register_string("vr_shadowHead", "", game::DVAR_FLAG_NONE,
+					"Loaded model to use as the head of the player's shadow; empty selects one automatically, none removes it");
+			}, scheduler::pipeline::main);
 			body_item_icons::initialize();
 			scheduler::loop(ensure_model_ready, scheduler::pipeline::main);
 			scene_models::on_submit(submit_full_body);

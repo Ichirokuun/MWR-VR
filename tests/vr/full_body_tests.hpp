@@ -212,8 +212,6 @@ namespace full_body_tests
 			!counterpart_score("h2_gfl_m4a1_viewhands", "h2_gfl_m4a1_viewbody_player") &&
 			counterpart_score("h2_gfl_m4a1_viewhands_player", "h2_gfl_m4a1_viewbody") > 0 && !counterpart_score("viewhands_player_usmc", "viewbody_usmc") &&
 			!counterpart_score("", "viewbody") && !counterpart_score("viewhands", "viewbody"), "other characters and native hands have no counterpart");
-		check(counterpart_head("h2_gfl_m4a1_viewhands", "h2_gfl_m4a1_head") && !counterpart_head("h2_gfl_m4a1_viewhands", "h2_gfl_suomi_head") &&
-			!counterpart_head("viewhands_player_usmc", "head"), "mod hands select their own head");
 
 		{
 			using namespace scene_models::dobj_visibility;

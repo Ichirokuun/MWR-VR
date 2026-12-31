@@ -21,9 +21,4 @@ namespace vr::gameplay::full_body
 		model.remove_suffix(after.size());
 		return model == "viewbody" ? 300 : model == "body" ? 200 : model == "worldbody" ? 100 : 0;
 	}
-	inline bool counterpart_head(std::string_view hands, std::string_view model) noexcept
-	{
-		const auto split = hands.find("viewhands");
-		return split != std::string_view::npos && split && model.starts_with(hands.substr(0, split)) && model.substr(split) == "head";
-	}
 }

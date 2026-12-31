@@ -8,8 +8,7 @@ shadows the body, hands and held weapons cast.
 
 The hand model chosen by the level script identifies the player. A mod's body with
 the same name wins: `h1_gfl_ump40_viewhands` selects `h1_gfl_ump40_viewbody`, then
-`..._body`, then `..._worldbody`, and `..._head` for the head's shadow. Everything
-else uses the ordinary ranking of soldiers.
+`..._body`, then `..._worldbody`. Everything else uses the ordinary ranking of soldiers.
 
 First-person "viewbody" models hang their arms from `tag_view`/`tag_torso`, beside
 the pelvis. `attach_loose_arms` joins that branch to the chest and normalizes the
@@ -33,6 +32,27 @@ so such models are found only if something else loads their zone.
 `vr_bodyBackOffset` (metres, -0.1 to 0.3, default 0, saved) moves the body further
 back from the eyes.
 
+## Head
+
+The head casts a shadow and is never drawn into the eyes. `shadow_head.hpp`, which
+Overlord shares, chooses and poses it. For a mod's hands the order is:
+
+1. The character's own model: `h2_gfl_m4a1_viewhands` selects `h2_gfl_m4a1_head`.
+2. Another character of the same mod, because some have no head model (`h1_gfl_ump40`,
+   `h2_gfl_m4_sopmod_ii`). `m4a1` comes first, then heads with separate hair.
+3. A soldier, only when the mod has no usable head.
+
+`..._hair` with the same name is a model of its own and gets a second shadow object.
+Damaged heads and other variants do not end in `_head` and are never chosen.
+
+Mod heads may start at any bone and have several roots. Each bone moves with the
+nearest `j_spine4`, `j_neck` or `j_head` above it. The head sits on the body's bone of
+the same name, or below the headset when the body has none of them. Neck and skull
+turn with the headset within a neck's range.
+
+`vr_shadowHead <model>` uses another loaded model until the game closes, for example
+`h2_gfl_suomi_head`; `none` removes the head, `""` returns to automatic selection.
+
 ## Hands and held weapons
 
 `vr_firstPersonShadows` (Launcher > Personalization > Body, default on) submits each
@@ -45,7 +65,7 @@ change, so held grenades, knives and magazines are not affected.
 
 Sun shadows accept any scene object. A lamp draws only objects linked to it in
 `GfxWorld::primaryLightEntityShadowVis`, which the game fills for its own entities.
-`lamp_shadow.cpp` links the body, its head and the hand copies to lamps in reach.
+`lamp_shadow.cpp` links the body, its head and hair and the hand copies to lamps in reach.
 
 The table is found through the asset pools with offsets from the public H1
 zonetool. Before writing, the light counts of both worlds must agree and the unused
@@ -55,7 +75,7 @@ level are covered, not effect lights.
 ## Diagnostics and acceptance
 
 `vr_fullbody_status` reports the selected body and hands, better matches which were
-rejected and why, the mod bodies loaded in the level, and the lamp table state,
+rejected and why, the shadow's head and hair, the mod bodies loaded in the level, and the lamp table state,
 linked objects and lamps in reach. The skeletons of rejected matches are saved to
 `minidumps/overlord-body.txt`.
 `native_high` should stay close to zero.
